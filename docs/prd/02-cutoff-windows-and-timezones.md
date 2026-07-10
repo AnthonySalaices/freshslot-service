@@ -64,6 +64,11 @@ cutoff; PREMIUM is rejected identically to STANDARD. *(CUT-014)*
 cutoff rule would reject at that same instant (listing-side assertion of R-2a
 lives in PRD 1, AC-1.2).
 
+**AC-2.8 (invariant, any input).** For *any* region, service type, and lead
+time, a booking succeeds if and only if it is placed at or before
+`start − cutoff` in the slot's own zone (jqwik invariant `CutoffInvariantIT`;
+registry FS-CUTOFF-002).
+
 ## 5. Edge cases considered
 
 - The 2026-03-08 US spring-forward: 13:00 UTC is 09:00 in New York (EDT) but
