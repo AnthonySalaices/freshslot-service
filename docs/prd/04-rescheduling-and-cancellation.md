@@ -14,6 +14,9 @@ cancellation is final, safe to repeat, and frees the window for someone else.
 - **R-4a.** A reschedule validates its target slot under **all** booking rules
   — existence → blackout → horizon → cutoff → capacity, in that precedence
   order — using the **reservation's** customer tier (not the caller's claim).
+  "Existence" here means the target id parses to a well-formed slot within the
+  service day (malformed ids answer 404 `SLOT_NOT_FOUND`); a structurally valid
+  slot on a blackout date proceeds to the blackout rule's 422.
 - **R-4b (preserve-on-failure).** If the target fails any rule, the reservation
   keeps its original slot, stays CONFIRMED, and **no capacity moves on either
   slot**. Reschedule is all-or-nothing.
@@ -22,7 +25,10 @@ cancellation is final, safe to repeat, and frees the window for someone else.
   `rescheduledFrom`, and repeated moves always name the immediately previous
   slot there.
 - **R-4d.** Rescheduling to the very same slot is an idempotent no-op (200, no
-  state change, `rescheduledFrom` untouched).
+  state change, `rescheduledFrom` untouched). The no-op is detected **before**
+  R-4a's target validation: keeping the slot you already hold is not a new
+  booking, so it succeeds even if that slot could no longer be freshly booked
+  (cutoff since passed, or at capacity — which a held flash slot always is).
 - **R-4e.** Cancelled reservations cannot be rescheduled: HTTP 409,
   `RESERVATION_CANCELLED`. Unknown reservations: HTTP 404,
   `RESERVATION_NOT_FOUND`.
@@ -98,3 +104,4 @@ a DELETE must never report success for a resource that was never created.
 | 0.1 | 2025-11-07 | Draft | M. Okafor |
 | 0.4 | 2025-11-24 | Preserve-on-failure elevated to cardinal rule (R-4b) | M. Okafor |
 | 1.0 | 2025-12-01 | Approved | M. Okafor |
+| 1.1 | 2026-07-10 | R-4a existence semantics + R-4d no-op ordering clarified (consistency review) | M. Okafor |

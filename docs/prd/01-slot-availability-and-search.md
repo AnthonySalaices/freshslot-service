@@ -42,8 +42,10 @@ omitted, not flagged. *(AVAIL-002, AVAIL-003, AVAIL-012)*
 
 **AC-1.3 (past and far-future dates are empty, not errors).** A wholly past
 date, and a date beyond the maximum booking horizon (7 days — the widest any
-tier can book, PRD 5), return HTTP 200 with an empty `slots` array and
-`blackout: false`. *(AVAIL-004, AVAIL-005)*
+tier can book, PRD 5), return HTTP 200 with an empty `slots` array; `blackout`
+stays `false` unless the date is on the holiday calendar — a blackout date
+carries its flag (AC-1.5) at any distance, past or future. *(AVAIL-004,
+AVAIL-005)*
 
 **AC-1.4 (timezone derivation).** The response's `timezone` and all slot times
 are in the ZIP's own zone per the published prefix mapping, including
@@ -81,3 +83,4 @@ Pagination (13 items max), multi-day search, slot pricing.
 | 0.1 | 2025-11-03 | Draft | M. Okafor |
 | 0.2 | 2025-11-17 | Empty-not-error for past/far dates (US-1.2) | M. Okafor |
 | 1.0 | 2025-12-01 | Approved; timezone rules split out to PRD 2 | M. Okafor |
+| 1.1 | 2026-07-10 | AC-1.3: blackout-flag scope clarified (consistency review) | M. Okafor |
