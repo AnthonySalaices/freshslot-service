@@ -1,0 +1,17 @@
+services:
+  freshslot-service:
+    build: .
+    ports:
+      - "8090:8090"
+    environment:
+      # test-clock enables the X-Test-Clock header override used by the
+      # black-box gating suite. REMOVE this line for production deployments —
+      # without the profile the header is ignored and real time governs.
+      SPRING_PROFILES_ACTIVE: test-clock
+      # Optionally freeze the whole process at one instant (ISO-8601):
+      # FIXED_CLOCK: "2026-03-02T15:00:00Z"
+    volumes:
+      - freshslot-data:/data
+
+volumes:
+  freshslot-data:
