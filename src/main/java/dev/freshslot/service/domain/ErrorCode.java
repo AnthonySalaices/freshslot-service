@@ -10,6 +10,10 @@ public enum ErrorCode {
     CUTOFF_PASSED(422),
     HORIZON_EXCEEDED(422),
     BLACKOUT_DATE(422),
+    STORE_NOT_FOUND(404),
+    OUT_OF_AREA(404),
+    SERVICE_NOT_OFFERED(422),
+    STORE_CLOSED(422),
     INTERNAL_ERROR(500);
 
     private final int httpStatus;

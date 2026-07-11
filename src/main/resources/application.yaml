@@ -32,3 +32,66 @@ freshslot:
       - 2026-12-25   # Christmas 2026
       - 2027-01-01   # New Year's Day 2027
       - 2027-07-04   # Independence Day 2027
+  v2:
+    # The canonical 2.0 seed dataset (docs/architecture/SEED-DATA.md). These
+    # values are the shipped contract; ops may override per environment.
+    # Timezones are never configured — derived from the store ZIP at runtime.
+    stores:
+      - id: store-0101
+        name: Manhattan Chelsea
+        zip: "10001"
+        lat: 40.7506
+        lon: -73.9972
+        capabilities: [DELIVERY, PICKUP, RX_DELIVERY, ON_DEMAND]
+        served-zips: ["10001", "10011", "10014"]
+      - id: store-0202
+        name: Boston Beacon
+        zip: "02108"
+        lat: 42.3577
+        lon: -71.0637
+        capabilities: [DELIVERY, PICKUP, DRONE_DELIVERY, AUTO_CARE]
+        served-zips: ["02108", "02116"]
+      - id: store-0460
+        name: Chicago Loop
+        zip: "60601"
+        lat: 41.8858
+        lon: -87.6229
+        capabilities: [DELIVERY, PICKUP, DRONE_DELIVERY, RX_DELIVERY, ON_DEMAND, AUTO_CARE]
+        served-zips: ["60601", "60606", "60611"]
+      - id: store-0785
+        name: Dallas Uptown
+        zip: "75201"
+        lat: 32.7876
+        lon: -96.7994
+        capabilities: [DELIVERY, PICKUP, ON_DEMAND, AUTO_CARE]
+        served-zips: ["75201", "75204"]
+      - id: store-0850
+        name: Phoenix Central
+        zip: "85001"
+        lat: 33.4484
+        lon: -112.0740
+        capabilities: [DELIVERY, PICKUP, DRONE_DELIVERY, RX_DELIVERY]
+        served-zips: ["85001", "85004"]
+      - id: store-0940
+        name: LA Fairfax
+        zip: "90036"
+        lat: 34.0736
+        lon: -118.3610
+        capabilities: [DELIVERY, PICKUP, RX_DELIVERY, ON_DEMAND, AUTO_CARE]
+        served-zips: ["90036", "90210"]
+    # R-7f pool sizes, seeded per store wherever the capability exists;
+    # DRIVER is seeded everywhere (reporting/snapshots only, never gates).
+    pools:
+      DRONE: 3
+      COURIER: 6
+      PHARMACIST: 2
+      BAY: 3
+      DRIVER: 8
+    holiday-overrides:
+      - store-id: ALL          # every seeded store: Christmas Eve short day
+        date: 2026-12-24
+        open: "08:00"
+        close: "16:00"
+      - store-id: store-0850   # Labor Day full-day closure, this store only
+        date: 2026-09-07
+        closed: true

@@ -47,4 +47,23 @@ public class DomainException extends RuntimeException {
         return new DomainException(ErrorCode.RESERVATION_CANCELLED,
                 "Reservation is cancelled and cannot be rescheduled: " + id);
     }
+
+    public static DomainException storeNotFound(String storeId) {
+        return new DomainException(ErrorCode.STORE_NOT_FOUND, "No such store: " + storeId);
+    }
+
+    public static DomainException outOfArea(String zip, String serviceType) {
+        return new DomainException(ErrorCode.OUT_OF_AREA,
+                "No store serves ZIP " + zip + " for " + serviceType);
+    }
+
+    public static DomainException serviceNotOffered(String storeId, String serviceType) {
+        return new DomainException(ErrorCode.SERVICE_NOT_OFFERED,
+                "Store " + storeId + " does not offer " + serviceType);
+    }
+
+    public static DomainException storeClosed(String storeId, String date) {
+        return new DomainException(ErrorCode.STORE_CLOSED,
+                "Store " + storeId + " is closed for the requested window on " + date);
+    }
 }
