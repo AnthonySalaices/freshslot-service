@@ -30,6 +30,33 @@ mvn -B -pl api-tests verify -Denv=local-app                       # + parity (se
 The service listens on **:8090** (`FRESHSLOT_PORT` to change; keep
 `api-tests/src/test/resources/env/local-app.yaml` in step).
 
+## Gate results & coverage dashboard
+
+Verified 2026-07-10 against this service running in Docker
+(`freshslot-service:test`, `SPRING_PROFILES_ACTIVE=test-clock`): the suite's
+full run is **80/80 green** with zero test changes — only the env yaml differs
+from the stub runs (`local-app` is committed in the suite repo). The suite's
+coverage dashboard renders the run the same way it does for the stubs:
+
+```bash
+cd ../freshslot
+mvn -B -pl api-tests clean verify -Denv=local-app     # clean: failsafe reports accumulate
+python3 report-generator/generate.py \
+  --reports api-tests/target/failsafe-reports \
+  --registry test-registry.yaml \
+  --out dist/dashboard-app.html --env local-app
+```
+
+That run's dashboard read: 80 executed cases across 25 methods, all tiers green
+(smoke 2 / regression 73 / parity 5), **14 of 15 requirements PASSING**, no
+gaps, nothing stale, no unregistered tests. The one non-passing entry is
+expected twice over: FS-PARITY-002 is the suite's deliberately-failing drift
+demo (excluded by default), and `local-app` points parity at this single
+instance, so there is no second deployment to drift against. To parity-check a
+real migration, run two service versions and point `parityBaseUrl` at the
+candidate. Note the dashboard's "wall clock" sums per-suite times — under the
+suite's 8-way parallelism read it as CPU time (~28s here), not latency.
+
 ## The API
 
 Six endpoints, one error envelope (`{"error":{"code","message"}}`):
