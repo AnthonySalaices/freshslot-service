@@ -198,7 +198,103 @@ public class TimeConfig {
 ```
 
 `RequestClock` itself compiles against spring-web + the servlet API only —
-nothing Boot. If the app is **not even a servlet app** (or not Spring at all),
+nothing Boot.
+
+### Plain-Spring specifics that actually bite
+
+**Servlet namespace.** Spring 6 / spring-web 6.x uses `jakarta.servlet.*`;
+Spring 5 and older containers use `javax.servlet.*`. This repo's
+`RequestClock` imports `jakarta.servlet.http.HttpServletRequest` — on Spring
+5.x change that one import; nothing else differs.
+
+**Making `RequestContextHolder` work outside Spring MVC.** If requests reach
+you through `DispatcherServlet`, the holder is populated already. If your
+servlets/filters sit outside MVC, register the listener:
+
+```xml
+<!-- web.xml -->
+<listener>
+  <listener-class>org.springframework.web.context.request.RequestContextListener</listener-class>
+</listener>
+```
+
+or in a `WebApplicationInitializer`:
+`servletContext.addListener(new RequestContextListener());`
+
+**Profile activation, all the classic ways** (pick one):
+
+```xml
+<!-- web.xml, per environment -->
+<context-param>
+  <param-name>spring.profiles.active</param-name>
+  <param-value>test-clock</param-value>
+</context-param>
+```
+
+```bash
+# JVM flag on the pre-prod app server
+-Dspring.profiles.active=test-clock
+```
+
+The production `web.xml`/launch script simply omits it — same guarantee as
+Boot: the override path is never active in prod. In code, gate with
+`env.acceptsProfiles(Profiles.of("test-clock"))` (Spring 5.1+) instead of
+Boot-era `matchesProfiles`.
+
+**XML-config teams** — the whole seam without a line of Java config:
+
+```xml
+<bean id="baseClock" class="java.time.Clock" factory-method="systemUTC"/>
+<bean id="requestClock" class="com.yourco.time.RequestClock">
+  <constructor-arg ref="baseClock"/>
+</bean>
+```
+
+(For the `FIXED_CLOCK` variant, keep a tiny `ClockFactoryBean` that checks the
+env var — factory beans predate Boot by a decade and this is their job.)
+
+**Spring Data JPA auditing without Boot.** `@EnableJpaAuditing` works in any
+`@Configuration`; point it at your clock so `@CreatedDate`/`@LastModifiedDate`
+join the migration:
+
+```java
+@Configuration
+@EnableJpaAuditing(dateTimeProviderRef = "auditingDateTimeProvider")
+class AuditConfig {
+    @Bean
+    DateTimeProvider auditingDateTimeProvider(RequestClock clock) {
+        return () -> Optional.of(clock.now());
+    }
+}
+```
+
+**`@Scheduled` without Boot** needs `@EnableScheduling` (or
+`<task:annotation-driven/>`) — unchanged by this migration; jobs inject the
+base `Clock` bean directly since no request context exists on scheduler
+threads.
+
+**Testing with spring-test (no Boot test slices).** `@ActiveProfiles` and
+context configs are spring-test features:
+
+```java
+@ExtendWith(SpringExtension.class)
+@ContextConfiguration(classes = {TimeConfig.class, ...})
+@ActiveProfiles("test-clock")
+class CutoffRulesTest { ... }
+```
+
+and for controller-level tests, `MockMvcBuilders.standaloneSetup(controller)`
+plus `.header("X-Test-Clock", instant.toString())` exercises the override
+end-to-end without a container.
+
+**Filter ordering in `web.xml`.** If you implement the override as a filter
+(rather than reading the header lazily like this repo's `RequestClock`),
+declare it before any filter that consumes time — `web.xml` filter order is
+declaration order, there is no `@Order` to save you.
+
+### Below Spring entirely
+
+If the app is **not even a servlet app** (or not Spring at all),
 drop `RequestContextHolder` for a plain `ThreadLocal<Instant>` set/cleared by
 whatever request boundary you do have (a servlet `Filter`, a gRPC interceptor,
 a message-listener wrapper):
