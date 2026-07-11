@@ -88,6 +88,25 @@ public class BookingGate {
     /** Controlled substances book at most this many days ahead, both tiers (R-9d). */
     private static final int CONTROLLED_HORIZON_DAYS = 2;
 
+    /**
+     * ON_DEMAND's dispatch buffer in minutes — the R-10c end − 30 lead the
+     * grid quotes as {@code cutoffAt}. The R-17b personal deadline is
+     * end − max(30, itemCount): one pick-minute per item, binding only once
+     * the pick line outgrows this buffer.
+     */
+    private static final int ON_DEMAND_DISPATCH_LEAD_MINUTES = 30;
+
+    /** R-17c: pick time + the 30-minute dispatch leg must fit the 120-minute window. */
+    private static final int ON_DEMAND_MAX_ITEMS = 90;
+
+    /**
+     * Clamp for the R-17b deadline shift (a year of minutes). The formula is
+     * total for any positive integer, but the instant arithmetic must never
+     * overflow; every clamped value still lands centuries past its (today-
+     * only) window, so the CUTOFF_PASSED verdict is unchanged.
+     */
+    private static final long PICK_MINUTES_CLAMP = 366L * 24 * 60;
+
     private final StoreCatalogV2 catalog;
     private final WindowGrid grid;
     private final BookingPolicy bookingPolicy;
@@ -171,6 +190,11 @@ public class BookingGate {
                     ? v2Policy.autoCareDurationHours(draft.serviceCode()).orElse(1)
                     : defaultDuration(type);
         }
+        // R-17a: the declared ON_DEMAND basket size, default 1. Shape-checked
+        // here at stage 1 for wire requests; a stored value on a reschedule or
+        // promotion draft (R-17f/R-17d) re-passes by construction. Alien
+        // presence on other types was already rejected by checkTypeFields.
+        long itemCount = checkItemCount(draft);
         if (!grid.exists(id, durationHours)) {
             throw DomainException.slotNotFound(draft.windowId());
         }
@@ -214,6 +238,16 @@ public class BookingGate {
                 id, id.start(), id.start().plusHours(durationHours));
         if (mode != Mode.PROMOTE) {
             Instant cutoff = grid.cutoffAt(window, store.zone()).toInstant();
+            // R-17b: ON_DEMAND's personal dispatch deadline is
+            // end − max(30, itemCount) minutes — the quoted end − 30 cutoff,
+            // pulled one minute earlier per item past 30 (pick rate is exactly
+            // 1 min/item). The formula is total: it is evaluated even for
+            // baskets destined to fail R-17c, so this stage always answers
+            // before the envelope stage (precedence, not plausibility).
+            if (type == V2ServiceType.ON_DEMAND && itemCount > ON_DEMAND_DISPATCH_LEAD_MINUTES) {
+                cutoff = cutoff.minusSeconds(60L
+                        * (Math.min(itemCount, PICK_MINUTES_CLAMP) - ON_DEMAND_DISPATCH_LEAD_MINUTES));
+            }
             boolean pastCutoff = mode == Mode.WAITLIST_JOIN
                     ? !now.isBefore(cutoff)
                     : now.isAfter(cutoff);
@@ -230,10 +264,17 @@ public class BookingGate {
             }
         }
 
-        // --- Stage 8: payload/range ----------------------------------------
+        // --- Stage 8: payload/range (the per-type physics envelope) ---------
         if (type == V2ServiceType.DRONE_DELIVERY) {
             DroneRules.checkPayload(draft.payloadLbs());
             DroneRules.checkRange(store.lat(), store.lon(), draft.dropoffLat(), draft.dropoffLon());
+        }
+        // R-17c: the ON_DEMAND basket ceiling — pick time plus the 30-minute
+        // dispatch leg cannot exceed the 120-minute window, so 90 items is the
+        // largest basket that fits at all. Beside PAYLOAD_EXCEEDED by design:
+        // a late AND oversized basket answered CUTOFF_PASSED at stage 6.
+        if (type == V2ServiceType.ON_DEMAND && itemCount > ON_DEMAND_MAX_ITEMS) {
+            throw DomainException.orderTooLarge(itemCount);
         }
 
         // --- Stage 9: rx-compliance (the controlled trio, DR-3). A waitlist
@@ -274,6 +315,8 @@ public class BookingGate {
                 rx ? !Boolean.FALSE.equals(draft.idVerificationRequired()) : null,
                 rx ? Boolean.TRUE : null, // signatureRequired is server-set true (R-9c)
                 type == V2ServiceType.AUTO_CARE ? draft.serviceCode() : null,
+                // Past stage 8, an ON_DEMAND count is 1..90 — int-safe (R-17a echo).
+                type == V2ServiceType.ON_DEMAND ? (int) itemCount : null,
                 durationHours, plan);
     }
 
@@ -306,11 +349,12 @@ public class BookingGate {
         }
     }
 
-    /** Per-type field legality and shape (R-8a, R-9c, R-10h, R-11h). Returns the window duration. */
+    /** Per-type field legality and shape (R-8a, R-9c, R-10h, R-11h, R-17a). Returns the window duration. */
     private int checkTypeFields(V2ServiceType type, BookingCommand.Draft draft) {
         switch (type) {
             case DRONE_DELIVERY -> {
                 requireAbsentRxFields(type, draft);
+                requireAbsentOnDemandFields(type, draft);
                 forbid(draft.serviceCode() != null, "serviceCode", type);
                 if (draft.payloadLbs() == null) {
                     throw DomainException.validation("Body field 'payloadLbs' is required for " + type);
@@ -324,6 +368,7 @@ public class BookingGate {
             }
             case RX_DELIVERY -> {
                 requireAbsentDroneFields(type, draft);
+                requireAbsentOnDemandFields(type, draft);
                 forbid(draft.serviceCode() != null, "serviceCode", type);
                 if (draft.rxRef() == null || draft.rxRef().isBlank()) {
                     throw DomainException.validation("Body field 'rxRef' is required for " + type);
@@ -339,6 +384,7 @@ public class BookingGate {
             case AUTO_CARE -> {
                 requireAbsentDroneFields(type, draft);
                 requireAbsentRxFields(type, draft);
+                requireAbsentOnDemandFields(type, draft);
                 if (draft.serviceCode() == null || draft.serviceCode().isBlank()) {
                     throw DomainException.validation("Body field 'serviceCode' is required for " + type);
                 }
@@ -349,13 +395,50 @@ public class BookingGate {
                 }
                 return duration.getAsInt();
             }
-            case DELIVERY, PICKUP, ON_DEMAND -> {
+            case DELIVERY, PICKUP -> {
+                requireAbsentDroneFields(type, draft);
+                requireAbsentRxFields(type, draft);
+                requireAbsentOnDemandFields(type, draft);
+                forbid(draft.serviceCode() != null, "serviceCode", type);
+            }
+            case ON_DEMAND -> {
+                // itemCount is this type's own field (R-17a); its shape is
+                // validated by checkItemCount after this per-type pass.
                 requireAbsentDroneFields(type, draft);
                 requireAbsentRxFields(type, draft);
                 forbid(draft.serviceCode() != null, "serviceCode", type);
             }
         }
         return defaultDuration(type);
+    }
+
+    /**
+     * R-17a: the optional ON_DEMAND basket size, default 1 when absent. The
+     * wire value arrives untyped so no mapper coercion can launder shape:
+     * only a JSON integer is accepted — fractional, string, boolean, zero
+     * and negative values are malformed (400 at this stage). An integer
+     * beyond long range is clamped, never rejected: the formula is total,
+     * and every clamped value keeps its CUTOFF_PASSED verdict (R-17b).
+     */
+    private static long checkItemCount(BookingCommand.Draft draft) {
+        Object raw = draft.itemCount();
+        if (raw == null) {
+            return 1L;
+        }
+        long value;
+        if (raw instanceof Integer || raw instanceof Long) {
+            value = ((Number) raw).longValue();
+        } else if (raw instanceof java.math.BigInteger bigValue) {
+            value = bigValue.signum() > 0
+                    ? bigValue.min(java.math.BigInteger.valueOf(Long.MAX_VALUE)).longValueExact()
+                    : -1; // negative-huge: rejected just below like any other non-positive
+        } else {
+            throw DomainException.validation("Body field 'itemCount' must be a positive integer");
+        }
+        if (value <= 0) {
+            throw DomainException.validation("Body field 'itemCount' must be a positive integer");
+        }
+        return value;
     }
 
     private static int defaultDuration(V2ServiceType type) {
@@ -383,6 +466,11 @@ public class BookingGate {
         forbid(draft.controlled() != null, "controlled", type);
         forbid(draft.idVerificationRequired() != null, "idVerificationRequired", type);
         forbid(draft.signatureRequired() != null, "signatureRequired", type);
+    }
+
+    /** R-17a's alien-field half: itemCount belongs to ON_DEMAND alone (the R-10h discipline). */
+    private void requireAbsentOnDemandFields(V2ServiceType type, BookingCommand.Draft draft) {
+        forbid(draft.itemCount() != null, "itemCount", type);
     }
 
     private void forbid(boolean present, String field, V2ServiceType type) {

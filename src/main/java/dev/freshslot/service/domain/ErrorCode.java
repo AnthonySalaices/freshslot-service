@@ -30,6 +30,7 @@ public enum ErrorCode {
     ALREADY_WAITLISTED(409),
     WAITLIST_NOT_FOUND(404),
     SNAPSHOT_NOT_FOUND(404),
+    ORDER_TOO_LARGE(422),
     INTERNAL_ERROR(500);
 
     private final int httpStatus;

@@ -201,6 +201,8 @@ public final class V2Dtos {
      * The §2.6 booking request — the union of every type's fields; per-type
      * legality (alien fields → 400) is the gate's validation stage, so this
      * record captures everything verbatim, defaults included as nulls.
+     * {@code itemCount} binds untyped (R-17a): a fractional or string value
+     * must reach the gate's shape check as-is, never coerced en route.
      */
     public record V2ReserveRequest(
             String windowId,
@@ -213,12 +215,13 @@ public final class V2Dtos {
             Boolean controlled,
             Boolean idVerificationRequired,
             Boolean signatureRequired,
-            String serviceCode) {
+            String serviceCode,
+            Object itemCount) {
 
         public BookingCommand.Draft toDraft() {
             return new BookingCommand.Draft(windowId, customerId, customerTier,
                     payloadLbs, dropoffLat, dropoffLon, rxRef,
-                    controlled, idVerificationRequired, signatureRequired, serviceCode);
+                    controlled, idVerificationRequired, signatureRequired, serviceCode, itemCount);
         }
     }
 
@@ -255,6 +258,7 @@ public final class V2Dtos {
             Boolean idVerificationRequired,
             Boolean signatureRequired,
             String serviceCode,
+            Integer itemCount,
             FeesView fees,
             String createdAt,
             String updatedAt) {
@@ -283,6 +287,7 @@ public final class V2Dtos {
                     r.idVerificationRequired(),
                     r.signatureRequired(),
                     r.serviceCode(),
+                    r.itemCount(),
                     FeesView.of(r.baseFeeCents(), r.surgeFeeCents(), r.totalFeeCents()),
                     r.createdAt().toString(),
                     r.updatedAt().toString());
@@ -364,6 +369,7 @@ public final class V2Dtos {
             Boolean idVerificationRequired,
             Boolean signatureRequired,
             String serviceCode,
+            Integer itemCount,
             FeesView fees,
             String createdAt,
             String expiresAt,
@@ -388,6 +394,7 @@ public final class V2Dtos {
                     hold.idVerificationRequired(),
                     hold.signatureRequired(),
                     hold.serviceCode(),
+                    hold.itemCount(),
                     FeesView.of(hold.baseFeeCents(), hold.surgeFeeCents(), hold.totalFeeCents()),
                     hold.createdAt().toString(),
                     hold.expiresAt().toString(),

@@ -87,6 +87,10 @@ public class WaitlistEntryEntity {
     @Column(name = "service_code", length = 24)
     private String serviceCode;
 
+    /** ON_DEMAND declared basket size, 1..90 (R-17a/R-17d); null for every other type. */
+    @Column(name = "item_count")
+    private Integer itemCount;
+
     /** The promotion hold, once PROMOTED (R-13c). */
     @Column(name = "hold_id", length = 48)
     private String holdId;
@@ -163,6 +167,10 @@ public class WaitlistEntryEntity {
 
     public String serviceCode() {
         return serviceCode;
+    }
+
+    public Integer itemCount() {
+        return itemCount;
     }
 
     public String holdId() {

@@ -93,6 +93,10 @@ public class HoldEntity {
     @Column(name = "service_code", length = 24)
     private String serviceCode;
 
+    /** ON_DEMAND declared basket size, 1..90 (R-17a); null for every other type. */
+    @Column(name = "item_count")
+    private Integer itemCount;
+
     /** Frozen at hold creation (R-14d); zeros until the PRD 14 schedule lands. */
     @Column(name = "base_fee_cents", nullable = false)
     private int baseFeeCents;
@@ -205,6 +209,10 @@ public class HoldEntity {
         return serviceCode;
     }
 
+    public Integer itemCount() {
+        return itemCount;
+    }
+
     public int baseFeeCents() {
         return baseFeeCents;
     }
@@ -266,6 +274,11 @@ public class HoldEntity {
 
     public void attachServiceCode(String serviceCode) {
         this.serviceCode = serviceCode;
+    }
+
+    /** The R-17a basket size, validated and frozen at hold create (R-17d). */
+    public void attachItemCount(Integer itemCount) {
+        this.itemCount = itemCount;
     }
 
     public void attachWaitlistId(String waitlistId) {

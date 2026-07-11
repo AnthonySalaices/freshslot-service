@@ -152,4 +152,10 @@ public class DomainException extends RuntimeException {
     public static DomainException snapshotNotFound(String snapshotId) {
         return new DomainException(ErrorCode.SNAPSHOT_NOT_FOUND, "No such snapshot: " + snapshotId);
     }
+
+    public static DomainException orderTooLarge(long itemCount) {
+        return new DomainException(ErrorCode.ORDER_TOO_LARGE,
+                "A basket of " + itemCount + " items cannot be picked and dispatched"
+                        + " within any ON_DEMAND window (90 items maximum)");
+    }
 }

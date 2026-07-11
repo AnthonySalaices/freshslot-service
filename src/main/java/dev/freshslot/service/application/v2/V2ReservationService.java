@@ -134,6 +134,7 @@ public class V2ReservationService {
                     !Boolean.FALSE.equals(hold.idVerificationRequired()),
                     !Boolean.FALSE.equals(hold.signatureRequired()));
             case AUTO_CARE -> entity.attachServiceCode(hold.serviceCode());
+            case ON_DEMAND -> entity.attachItemCount(hold.itemCount());
             default -> {
             }
         }
@@ -299,13 +300,18 @@ public class V2ReservationService {
         }
     }
 
-    /** The reservation's stored fields as a gate draft (R-8h) targeting a new window. */
+    /**
+     * The reservation's stored fields as a gate draft (R-8h) targeting a new
+     * window — itemCount included, so the target's stage-6 personal deadline
+     * is computed with the stored basket (R-17f).
+     */
     private static BookingCommand.Draft draftFor(V2ReservationEntity reservation, String newWindowId) {
         return new BookingCommand.Draft(newWindowId, reservation.customerId(),
                 reservation.customerTier().name(), reservation.payloadLbs(),
                 reservation.dropoffLat(), reservation.dropoffLon(), reservation.rxRef(),
                 reservation.controlled(), reservation.idVerificationRequired(),
-                reservation.signatureRequired(), reservation.serviceCode());
+                reservation.signatureRequired(), reservation.serviceCode(),
+                reservation.itemCount());
     }
 
     /** The reservation's live commitment plan, rebuilt from its stored fields; null for the v1 pair. */
@@ -335,6 +341,7 @@ public class V2ReservationService {
             case RX_DELIVERY -> entity.attachRxFields(command.rxRef(), command.controlled(),
                     command.idVerificationRequired(), command.signatureRequired());
             case AUTO_CARE -> entity.attachServiceCode(command.serviceCode());
+            case ON_DEMAND -> entity.attachItemCount(command.itemCount());
             default -> {
             }
         }

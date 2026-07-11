@@ -114,12 +114,12 @@ class BookingGateTest {
                                                    String lat, String lon) {
         return new BookingCommand.Draft(windowId, "cust-1", "STANDARD",
                 new BigDecimal(payload), new BigDecimal(lat), new BigDecimal(lon),
-                null, null, null, null, null);
+                null, null, null, null, null, null);
     }
 
     private static BookingCommand.Draft rxDraft(String windowId, Boolean controlled) {
         return new BookingCommand.Draft(windowId, "cust-1", "STANDARD",
-                null, null, null, "rx_1", controlled, null, null, null);
+                null, null, null, "rx_1", controlled, null, null, null, null);
     }
 
     private ErrorCode bookFails(BookingCommand.Draft draft) {
@@ -261,7 +261,7 @@ class BookingGateTest {
         BookingCommand.Draft target = new BookingCommand.Draft(
                 "w2-0460-20260715-RX_DELIVERY-1400", "cust-1", "STANDARD",
                 new BigDecimal("4.20"), new BigDecimal("42.3505"), new BigDecimal("-71.0763"),
-                null, null, null, null, null);
+                null, null, null, null, null, null);
         assertEquals(ErrorCode.CROSS_TYPE_RESCHEDULE,
                 assertThrows(DomainException.class, () -> gate.validate(target,
                         BookingGate.Mode.RESCHEDULE, V2ServiceType.DRONE_DELIVERY, NOW)).code());
@@ -273,17 +273,17 @@ class BookingGateTest {
     void alienFieldsAnswerValidationError() {
         assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
                 "w2-0460-20260715-ON_DEMAND-1000", "cust-1", "STANDARD",
-                new BigDecimal("1.00"), null, null, null, null, null, null, null)));
+                new BigDecimal("1.00"), null, null, null, null, null, null, null, null)));
         assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
                 "w2-0460-20260713-ON_DEMAND-1000", "cust-1", "STANDARD",
-                null, null, null, "rx_1", null, null, null, null)));
+                null, null, null, "rx_1", null, null, null, null, null)));
     }
 
     @Test
     void signatureRequiredCannotBeDisabled() {
         assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
                 "w2-0460-20260715-RX_DELIVERY-1400", "cust-1", "STANDARD",
-                null, null, null, "rx_1", null, null, Boolean.FALSE, null)));
+                null, null, null, "rx_1", null, null, Boolean.FALSE, null, null)));
     }
 
     @Test
@@ -300,11 +300,11 @@ class BookingGateTest {
     @Test
     void onDemandBooksTodayAndOnlyToday() {
         gate.validate(new BookingCommand.Draft("w2-0460-20260713-ON_DEMAND-1000",
-                        "cust-1", "STANDARD", null, null, null, null, null, null, null, null),
+                        "cust-1", "STANDARD", null, null, null, null, null, null, null, null, null),
                 BookingGate.Mode.BOOK, null, NOW);
         assertEquals(ErrorCode.HORIZON_EXCEEDED, bookFails(new BookingCommand.Draft(
                 "w2-0460-20260714-ON_DEMAND-1000", "cust-1", "STANDARD",
-                null, null, null, null, null, null, null, null)));
+                null, null, null, null, null, null, null, null, null)));
     }
 
     // --- Stage 9 is sweep-aware (§4.8): an expired hold's allowance frees ---
@@ -326,7 +326,7 @@ class BookingGateTest {
         assertEquals(ErrorCode.VALIDATION_ERROR,
                 assertThrows(DomainException.class, () -> gate.validate(new BookingCommand.Draft(
                         "w2-0460-20260715-DELIVERY-1000", "cust-1", "STANDARD",
-                        null, null, null, null, null, null, null, null),
+                        null, null, null, null, null, null, null, null, null),
                         BookingGate.Mode.WAITLIST_JOIN, null, NOW)).code());
     }
 
@@ -370,5 +370,123 @@ class BookingGateTest {
                 assertThrows(DomainException.class, () -> gate.validate(
                         rxDraft("w2-0460-20260713-RX_DELIVERY-1600", true),
                         BookingGate.Mode.PROMOTE, null, pastCutoff)).code());
+    }
+
+    // --- PRD 17: the ON_DEMAND pick-time deadline (R-17a / R-17b / R-17c) ---
+
+    /** Chicago's 18:00–20:00 window on the pinned Monday; CDT, so 20:00 = 01:00Z. */
+    private static final String OD_18_20 = "w2-0460-20260713-ON_DEMAND-1800";
+
+    private static BookingCommand.Draft onDemandDraft(String windowId, Object itemCount) {
+        return new BookingCommand.Draft(windowId, "cust-1", "STANDARD",
+                null, null, null, null, null, null, null, null, itemCount);
+    }
+
+    private ErrorCode bookFailsAt(BookingCommand.Draft draft, Instant now) {
+        return assertThrows(DomainException.class,
+                () -> gate.validate(draft, BookingGate.Mode.BOOK, null, now)).code();
+    }
+
+    @Test
+    void fortyFiveItemsMoveTheDeadlineTo1915Inclusive() {
+        // R-17b / AC-17.2: end − max(30, 45) = 19:15 local (00:15Z). The
+        // boundary is inclusive to the second (R-2b): 19:15:00 books,
+        // 19:15:01 does not, and 19:16 is the PM's worked minute.
+        BookingCommand command = gate.validate(onDemandDraft(OD_18_20, 45),
+                BookingGate.Mode.BOOK, null, Instant.parse("2026-07-14T00:15:00Z"));
+        assertEquals(45, command.itemCount());
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFailsAt(onDemandDraft(OD_18_20, 45), Instant.parse("2026-07-14T00:15:01Z")));
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFailsAt(onDemandDraft(OD_18_20, 45), Instant.parse("2026-07-14T00:16:00Z")));
+    }
+
+    @Test
+    void ninetyItemsAreTheLargestBasketAndOrderUntil1830() {
+        // R-17c: 90 items is the biggest basket that fits at all; its personal
+        // deadline is end − 90 = start + 30 = 18:30 local (23:30Z), inclusive.
+        gate.validate(onDemandDraft(OD_18_20, 90),
+                BookingGate.Mode.BOOK, null, Instant.parse("2026-07-13T23:30:00Z"));
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFailsAt(onDemandDraft(OD_18_20, 90), Instant.parse("2026-07-13T23:31:00Z")));
+    }
+
+    @Test
+    void thirtyItemsKeepThePrd10CutoffAndThirtyOneShiftsTheFirstMinute() {
+        // AC-17.3: ≤ 30 items sit inside the dispatch buffer — 19:30 (00:30Z)
+        // still books, exactly R-10c; 31 items bind at 19:29.
+        Instant at1929 = Instant.parse("2026-07-14T00:29:00Z");
+        Instant at1930 = Instant.parse("2026-07-14T00:30:00Z");
+        gate.validate(onDemandDraft(OD_18_20, 30), BookingGate.Mode.BOOK, null, at1930);
+        gate.validate(onDemandDraft(OD_18_20, 31), BookingGate.Mode.BOOK, null, at1929);
+        assertEquals(ErrorCode.CUTOFF_PASSED, bookFailsAt(onDemandDraft(OD_18_20, 31), at1930));
+    }
+
+    @Test
+    void absentItemCountDefaultsToOneAndReducesToPrd10() {
+        // AC-17.1: no itemCount = basket of 1 — the shipped end − 30 boundary
+        // to the second, and the default echoes on the command (R-17a).
+        BookingCommand command = gate.validate(onDemandDraft(OD_18_20, null),
+                BookingGate.Mode.BOOK, null, Instant.parse("2026-07-14T00:30:00Z"));
+        assertEquals(1, command.itemCount());
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFailsAt(onDemandDraft(OD_18_20, null), Instant.parse("2026-07-14T00:30:01Z")));
+    }
+
+    @Test
+    void ninetyOneItemsAnswerOrderTooLargeAtTheEnvelopeStage() {
+        // AC-17.4: over the ceiling at an early clock (07:00 local) — the
+        // stage-6 deadline (18:29) is far ahead, so stage 8 answers.
+        assertEquals(ErrorCode.ORDER_TOO_LARGE, bookFails(onDemandDraft(OD_18_20, 91)));
+        // …and exactly 90 at the same early instant books (the ceiling is inclusive).
+        gate.validate(onDemandDraft(OD_18_20, 90), BookingGate.Mode.BOOK, null, NOW);
+    }
+
+    @Test
+    void cutoffBeatsOrderTooLargeOnALateOversizedBasket() {
+        // R-17b is total + R-7a order: a 91-item basket at 19:45 (00:45Z) is
+        // past its computed 18:29 deadline, so the cutoff stage answers
+        // CUTOFF_PASSED before the envelope stage can say ORDER_TOO_LARGE.
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFailsAt(onDemandDraft(OD_18_20, 91), Instant.parse("2026-07-14T00:45:00Z")));
+        // The formula stays total for absurd integers too — the clamped
+        // deadline sits years in the past, same verdict, no overflow.
+        assertEquals(ErrorCode.CUTOFF_PASSED, bookFails(onDemandDraft(OD_18_20, 99_999_999_999L)));
+    }
+
+    @Test
+    void malformedItemCountsAreShapeErrors() {
+        // AC-17.5: zero, negative, fractional, string and boolean values all
+        // fail at the R-7a validation stage, never deeper.
+        for (Object malformed : List.of(0, -3, 2.5d, "12", Boolean.TRUE)) {
+            assertEquals(ErrorCode.VALIDATION_ERROR,
+                    bookFails(onDemandDraft(OD_18_20, malformed)), "itemCount=" + malformed);
+        }
+    }
+
+    @Test
+    void itemCountIsAlienOffOnDemand() {
+        // R-17a / R-10h: the field belongs to ON_DEMAND alone — the v1 pair
+        // and the other v2 types reject it as a shape error.
+        assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
+                "w2-0460-20260713-DELIVERY-1000", "cust-1", "STANDARD",
+                null, null, null, null, null, null, null, null, 5)));
+        assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
+                "w2-0202-20260714-DRONE_DELIVERY-1000", "cust-1", "STANDARD",
+                new BigDecimal("1.00"), new BigDecimal("42.3577"), new BigDecimal("-71.0637"),
+                null, null, null, null, null, 5)));
+    }
+
+    @Test
+    void rescheduleCarriesTheStoredBasketIntoTheTargetDeadline() {
+        // R-17f: a same-type move re-validates the target with the STORED
+        // itemCount — 45 items make the 18–20 target's own deadline 19:15.
+        BookingCommand.Draft stored = onDemandDraft(OD_18_20, 45);
+        gate.validate(stored, BookingGate.Mode.RESCHEDULE, V2ServiceType.ON_DEMAND,
+                Instant.parse("2026-07-14T00:15:00Z"));
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                assertThrows(DomainException.class, () -> gate.validate(stored,
+                        BookingGate.Mode.RESCHEDULE, V2ServiceType.ON_DEMAND,
+                        Instant.parse("2026-07-14T00:16:00Z"))).code());
     }
 }

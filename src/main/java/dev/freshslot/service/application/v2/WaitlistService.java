@@ -155,7 +155,8 @@ public class WaitlistService {
                     command.customerId(), command.tier().name(),
                     command.payloadLbs(), command.dropoffLat(), command.dropoffLon(),
                     command.rxRef(), command.controlled(), command.idVerificationRequired(),
-                    command.signatureRequired(), command.serviceCode(), now) == 0) {
+                    command.signatureRequired(), command.serviceCode(), command.itemCount(),
+                    now) == 0) {
                 // G10: the rollback also returns the G9 seat taken above.
                 throw DomainException.alreadyWaitlisted(command.customerId(), windowId);
             }
@@ -433,6 +434,7 @@ public class WaitlistService {
             case RX_DELIVERY -> hold.attachRxFields(command.rxRef(), command.controlled(),
                     command.idVerificationRequired(), command.signatureRequired());
             case AUTO_CARE -> hold.attachServiceCode(command.serviceCode());
+            case ON_DEMAND -> hold.attachItemCount(command.itemCount()); // R-17d: the promotion inherits the basket
             default -> {
             }
         }
@@ -528,7 +530,8 @@ public class WaitlistService {
         return new BookingCommand.Draft(entry.windowId(), entry.customerId(),
                 entry.customerTier().name(), entry.payloadLbs(), entry.dropoffLat(),
                 entry.dropoffLon(), entry.rxRef(), entry.controlled(),
-                entry.idVerificationRequired(), entry.signatureRequired(), entry.serviceCode());
+                entry.idVerificationRequired(), entry.signatureRequired(), entry.serviceCode(),
+                entry.itemCount());
     }
 
     /** The entry's would-be commitment plan, rebuilt from stored fields. */

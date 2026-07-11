@@ -221,6 +221,7 @@ public class HoldService {
             case RX_DELIVERY -> hold.attachRxFields(command.rxRef(), command.controlled(),
                     command.idVerificationRequired(), command.signatureRequired());
             case AUTO_CARE -> hold.attachServiceCode(command.serviceCode());
+            case ON_DEMAND -> hold.attachItemCount(command.itemCount());
             default -> {
             }
         }

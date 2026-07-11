@@ -30,11 +30,11 @@ public interface WaitlistEntryRepository extends JpaRepository<WaitlistEntryEnti
             INSERT INTO waitlist_entries (waitlist_id, window_id, store_id, date, service_type,
                 seq, status, customer_id, customer_tier, payload_lbs, dropoff_lat, dropoff_lon,
                 rx_ref, controlled, id_verification_required, signature_required, service_code,
-                hold_id, joined_at)
+                item_count, hold_id, joined_at)
             SELECT :waitlistId, :windowId, :storeId, CAST(:date AS DATE), :serviceType,
                 :seq, 'ACTIVE', :customerId, :customerTier, :payloadLbs, :dropoffLat, :dropoffLon,
                 :rxRef, :controlled, :idVerificationRequired, :signatureRequired, :serviceCode,
-                NULL, :joinedAt
+                :itemCount, NULL, :joinedAt
             WHERE NOT EXISTS (SELECT 1 FROM waitlist_entries e
                 WHERE e.window_id = :windowId AND e.customer_id = :customerId AND e.status = 'ACTIVE')
             """)
@@ -47,7 +47,8 @@ public interface WaitlistEntryRepository extends JpaRepository<WaitlistEntryEnti
                         @Param("controlled") Boolean controlled,
                         @Param("idVerificationRequired") Boolean idVerificationRequired,
                         @Param("signatureRequired") Boolean signatureRequired,
-                        @Param("serviceCode") String serviceCode, @Param("joinedAt") Instant joinedAt);
+                        @Param("serviceCode") String serviceCode, @Param("itemCount") Integer itemCount,
+                        @Param("joinedAt") Instant joinedAt);
 
     /** Promotion transition — exactly one freeing transaction can win an entry. */
     @Modifying

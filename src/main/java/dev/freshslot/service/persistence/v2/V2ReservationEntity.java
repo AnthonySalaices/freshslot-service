@@ -91,6 +91,10 @@ public class V2ReservationEntity {
     @Column(name = "service_code", length = 24)
     private String serviceCode;
 
+    /** ON_DEMAND declared basket size, 1..90 (R-17a); null for every other type. */
+    @Column(name = "item_count")
+    private Integer itemCount;
+
     @Column(name = "base_fee_cents", nullable = false)
     private int baseFeeCents;
 
@@ -200,6 +204,10 @@ public class V2ReservationEntity {
         return serviceCode;
     }
 
+    public Integer itemCount() {
+        return itemCount;
+    }
+
     public int baseFeeCents() {
         return baseFeeCents;
     }
@@ -244,6 +252,11 @@ public class V2ReservationEntity {
 
     public void attachServiceCode(String serviceCode) {
         this.serviceCode = serviceCode;
+    }
+
+    /** The R-17a basket size, frozen at commitment like every stored type field. */
+    public void attachItemCount(Integer itemCount) {
+        this.itemCount = itemCount;
     }
 
     /** Provenance when created via hold confirm (R-12b); never changes semantics after (DR-13). */

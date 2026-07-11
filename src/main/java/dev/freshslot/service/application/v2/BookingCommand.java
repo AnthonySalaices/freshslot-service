@@ -31,6 +31,7 @@ public record BookingCommand(
         Boolean idVerificationRequired,
         Boolean signatureRequired,
         String serviceCode,
+        Integer itemCount,
         int durationHours,
         CommitmentPlan plan) {
 
@@ -38,6 +39,9 @@ public record BookingCommand(
      * The unvalidated union request (TECH-SPEC §2.6) — what the wire (or, on
      * a reschedule, the stored reservation) hands the gate. Per-type field
      * legality is the gate's validation stage; nothing here is trusted.
+     * {@code itemCount} stays untyped on purpose (R-17a): coercion must not
+     * launder a fractional or string value into an integer before the gate's
+     * shape check sees it.
      */
     public record Draft(
             String windowId,
@@ -50,7 +54,8 @@ public record BookingCommand(
             Boolean controlled,
             Boolean idVerificationRequired,
             Boolean signatureRequired,
-            String serviceCode) {
+            String serviceCode,
+            Object itemCount) {
     }
 
     public WindowId windowId() {
