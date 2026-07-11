@@ -19,12 +19,16 @@ import java.util.Map;
 public record V2PolicyProperties(
         List<StoreSeed> stores,
         Map<String, Integer> pools,
-        List<HolidayOverrideSeed> holidayOverrides) {
+        List<HolidayOverrideSeed> holidayOverrides,
+        List<AutoCareServiceSeed> autoCareMenu,
+        List<Integer> surgeStepsCents) {
 
     public V2PolicyProperties {
         stores = stores == null ? List.of() : List.copyOf(stores);
         pools = pools == null ? Map.of() : Map.copyOf(pools);
         holidayOverrides = holidayOverrides == null ? List.of() : List.copyOf(holidayOverrides);
+        autoCareMenu = autoCareMenu == null ? List.of() : List.copyOf(autoCareMenu);
+        surgeStepsCents = surgeStepsCents == null ? List.of() : List.copyOf(surgeStepsCents);
     }
 
     /** One R-6f catalog row. Capabilities are the FULL set, v1 pair included. */
@@ -54,5 +58,12 @@ public record V2PolicyProperties(
             boolean closed,
             LocalTime open,
             LocalTime close) {
+    }
+
+    /** One R-11a service-menu row: whole-hour duration, price in integer cents. */
+    public record AutoCareServiceSeed(
+            String code,
+            int durationHours,
+            int priceCents) {
     }
 }

@@ -66,4 +66,49 @@ public class DomainException extends RuntimeException {
         return new DomainException(ErrorCode.STORE_CLOSED,
                 "Store " + storeId + " is closed for the requested window on " + date);
     }
+
+    public static DomainException poolExhausted(String detail) {
+        return new DomainException(ErrorCode.POOL_EXHAUSTED,
+                "Resource pool is exhausted for " + detail);
+    }
+
+    public static DomainException crossTypeReschedule(String from, String to) {
+        return new DomainException(ErrorCode.CROSS_TYPE_RESCHEDULE,
+                "A reservation's service type is fixed for life: cannot move " + from + " to " + to);
+    }
+
+    public static DomainException payloadExceeded(Object payloadLbs) {
+        return new DomainException(ErrorCode.PAYLOAD_EXCEEDED,
+                "Payload " + payloadLbs + " lbs exceeds the 5.00 lbs drone maximum");
+    }
+
+    public static DomainException outOfRange(Object distanceMiles) {
+        return new DomainException(ErrorCode.OUT_OF_RANGE,
+                "Dropoff is " + distanceMiles + " mi from the store, beyond the 10.00 mi drone range");
+    }
+
+    public static DomainException weatherGrounded(String storeId, String condition) {
+        return new DomainException(ErrorCode.WEATHER_GROUNDED,
+                "Drones at store " + storeId + " are grounded today: " + condition);
+    }
+
+    public static DomainException rxLimit(String customerId) {
+        return new DomainException(ErrorCode.RX_LIMIT,
+                "Customer " + customerId + " already has an active controlled-substance order");
+    }
+
+    public static DomainException rxRescheduleForbidden(String reservationId) {
+        return new DomainException(ErrorCode.RX_RESCHEDULE_FORBIDDEN,
+                "Controlled-substance reservations never reschedule (cancel and rebook): " + reservationId);
+    }
+
+    public static DomainException controlledHorizonExceeded(int horizonDays) {
+        return new DomainException(ErrorCode.HORIZON_EXCEEDED,
+                "Controlled-substance orders may be booked at most " + horizonDays + " days ahead, both tiers");
+    }
+
+    public static DomainException onDemandTodayOnly(String windowId) {
+        return new DomainException(ErrorCode.HORIZON_EXCEEDED,
+                "ON_DEMAND windows are bookable only for the store-local today: " + windowId);
+    }
 }

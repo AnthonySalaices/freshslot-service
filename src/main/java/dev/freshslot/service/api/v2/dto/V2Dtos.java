@@ -1,13 +1,18 @@
 package dev.freshslot.service.api.v2.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import dev.freshslot.service.application.v2.BookingCommand;
 import dev.freshslot.service.application.v2.V2AvailabilityService;
 import dev.freshslot.service.domain.store.HolidayOverride;
 import dev.freshslot.service.domain.store.Store;
 import dev.freshslot.service.domain.store.StoreHours;
+import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.persistence.v2.V2ReservationEntity;
+import dev.freshslot.service.persistence.v2.WeatherStateEntity;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -109,6 +114,8 @@ public final class V2Dtos {
             String serviceCode) {
     }
 
+    /** Weather fields appear on DRONE_DELIVERY responses only (DR-10); null elsewhere. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AvailabilityResponse(
             String storeId,
             String date,
@@ -117,6 +124,8 @@ public final class V2Dtos {
             String timezone,
             boolean blackout,
             boolean storeClosed,
+            String weather,
+            Boolean grounded,
             List<WindowView> windows) {
 
         public static AvailabilityResponse from(V2AvailabilityService.DayWindows day) {
@@ -131,6 +140,8 @@ public final class V2Dtos {
                     day.store().zone().getId(),
                     day.blackout(),
                     day.storeClosed(),
+                    day.weather() == null ? null : day.weather().name(),
+                    day.grounded(),
                     windows);
         }
 
@@ -148,5 +159,165 @@ public final class V2Dtos {
                     offered.cutoffAt().toString(),
                     offered.serviceCode());
         }
+    }
+
+    /**
+     * The §2.6 booking request — the union of every type's fields; per-type
+     * legality (alien fields → 400) is the gate's validation stage, so this
+     * record captures everything verbatim, defaults included as nulls.
+     */
+    public record V2ReserveRequest(
+            String windowId,
+            String customerId,
+            String customerTier,
+            BigDecimal payloadLbs,
+            BigDecimal dropoffLat,
+            BigDecimal dropoffLon,
+            String rxRef,
+            Boolean controlled,
+            Boolean idVerificationRequired,
+            Boolean signatureRequired,
+            String serviceCode) {
+
+        public BookingCommand.Draft toDraft() {
+            return new BookingCommand.Draft(windowId, customerId, customerTier,
+                    payloadLbs, dropoffLat, dropoffLon, rxRef,
+                    controlled, idVerificationRequired, signatureRequired, serviceCode);
+        }
+    }
+
+    public record V2RescheduleRequest(String newWindowId) {
+    }
+
+    /**
+     * The §2.6 reservation view. Per-type fields are echoed for their own
+     * type and absent for every other; nothing from the R-9e never-list can
+     * appear because nothing stores it. The fee block lands with PRD 14.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record V2ReservationView(
+            String reservationId,
+            String windowId,
+            String storeId,
+            String date,
+            String serviceType,
+            String startTime,
+            String endTime,
+            String timezone,
+            String customerId,
+            String customerTier,
+            String status,
+            String rescheduledFrom,
+            String holdId,
+            BigDecimal payloadLbs,
+            BigDecimal dropoffLat,
+            BigDecimal dropoffLon,
+            String rxRef,
+            Boolean controlled,
+            Boolean idVerificationRequired,
+            Boolean signatureRequired,
+            String serviceCode,
+            String createdAt,
+            String updatedAt) {
+
+        public static V2ReservationView from(V2ReservationEntity r, Store store, int durationHours) {
+            LocalTime start = WindowId.parse(r.windowId()).orElseThrow().start();
+            return new V2ReservationView(
+                    r.reservationId(),
+                    r.windowId(),
+                    r.storeId(),
+                    r.date().toString(),
+                    r.serviceType().name(),
+                    start.format(HH_MM),
+                    start.plusHours(durationHours).format(HH_MM),
+                    store.zone().getId(),
+                    r.customerId(),
+                    r.customerTier().name(),
+                    r.status().name(),
+                    r.rescheduledFrom(),
+                    r.holdId(),
+                    r.payloadLbs() == null ? null : r.payloadLbs().setScale(2),
+                    normalized(r.dropoffLat()),
+                    normalized(r.dropoffLon()),
+                    r.rxRef(),
+                    r.controlled(),
+                    r.idVerificationRequired(),
+                    r.signatureRequired(),
+                    r.serviceCode(),
+                    r.createdAt().toString(),
+                    r.updatedAt().toString());
+        }
+
+        /** Coordinates echo without storage-scale zero padding (42.350500 → 42.3505). */
+        private static BigDecimal normalized(BigDecimal value) {
+            if (value == null) {
+                return null;
+            }
+            BigDecimal stripped = value.stripTrailingZeros();
+            return stripped.scale() < 0 ? stripped.setScale(0) : stripped;
+        }
+    }
+
+    /** The §2.4 capacity mirror for one window; never cutoff-filtered. */
+    public record V2CapacityResponse(
+            String windowId,
+            String storeId,
+            String date,
+            String serviceType,
+            int capacity,
+            int booked,
+            int activeHolds,
+            int remaining,
+            String limitingFactor,
+            int waitlistDepth) {
+
+        public static V2CapacityResponse from(V2AvailabilityService.WindowCapacityView view) {
+            return new V2CapacityResponse(
+                    view.windowId().value(),
+                    view.store().storeId(),
+                    view.windowId().date().toString(),
+                    view.windowId().serviceType().name(),
+                    view.capacity(),
+                    view.booked(),
+                    view.activeHolds(),
+                    view.remaining(),
+                    view.limitingFactor(),
+                    view.waitlistDepth());
+        }
+    }
+
+    /** The §2.5 pool observability read. Hour keys span the pool-hour domain. */
+    public record PoolView(
+            String poolType,
+            int size,
+            int committed,
+            Map<String, Integer> committedByHour,
+            Map<String, Integer> availableByHour) {
+    }
+
+    public record PoolsResponse(String storeId, String date, List<PoolView> pools) {
+
+        public static PoolsResponse from(V2AvailabilityService.PoolsView view) {
+            return new PoolsResponse(
+                    view.store().storeId(),
+                    view.date().toString(),
+                    view.pools().stream()
+                            .map(pool -> new PoolView(pool.poolType().name(), pool.size(),
+                                    pool.committed(), pool.committedByHour(), pool.availableByHour()))
+                            .toList());
+        }
+    }
+
+    /** The §2.10 weather admin shape; updatedAt is null for the CLEAR default. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WeatherStateView(String storeId, String condition, String updatedAt) {
+
+        public static WeatherStateView of(String storeId, String condition, WeatherStateEntity state) {
+            return new WeatherStateView(storeId, condition,
+                    state == null ? null : state.updatedAt().toString());
+        }
+    }
+
+    public record WeatherPutRequest(String condition) {
     }
 }

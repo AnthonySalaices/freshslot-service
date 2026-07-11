@@ -22,28 +22,16 @@ public class V2Policy {
     /** The pool that reports on every store regardless of capabilities (R-7b). */
     public static final String DRIVER_POOL = "DRIVER";
 
-    /**
-     * The R-11a service menu's durations (whole hours; the grid is the
-     * contract). Prices land with the PRD 14 fee schedule in a later work
-     * package, where the menu moves to {@code freshslot.v2.auto-care-menu}
-     * configuration (AutoCareMenu); WP1 needs only code validity + duration
-     * for the availability grid.
-     */
-    private static final Map<String, Integer> AUTO_CARE_DURATION_HOURS = autoCareMenu();
-
-    private static Map<String, Integer> autoCareMenu() {
-        Map<String, Integer> menu = new LinkedHashMap<>();
-        menu.put("OIL_CHANGE", 1);
-        menu.put("TIRE_ROTATION", 1);
-        menu.put("BRAKE_SERVICE", 2);
-        menu.put("FULL_DETAIL", 3);
-        return menu;
-    }
-
     private final V2PolicyProperties props;
+    private final AutoCareMenu autoCareMenu;
 
     public V2Policy(V2PolicyProperties props) {
         this.props = props;
+        // The R-11a menu binds from freshslot.v2.auto-care-menu; an environment
+        // that configures none gets the shipped normative menu.
+        this.autoCareMenu = props.autoCareMenu().isEmpty()
+                ? AutoCareMenu.shipped()
+                : AutoCareMenu.fromSeeds(props.autoCareMenu());
     }
 
     public List<V2PolicyProperties.StoreSeed> storeSeeds() {
@@ -84,12 +72,15 @@ public class V2Policy {
         return pools;
     }
 
+    public AutoCareMenu autoCareMenu() {
+        return autoCareMenu;
+    }
+
     public Set<String> autoCareServiceCodes() {
-        return AUTO_CARE_DURATION_HOURS.keySet();
+        return autoCareMenu.codes();
     }
 
     public OptionalInt autoCareDurationHours(String serviceCode) {
-        Integer duration = AUTO_CARE_DURATION_HOURS.get(serviceCode);
-        return duration == null ? OptionalInt.empty() : OptionalInt.of(duration);
+        return autoCareMenu.durationHours(serviceCode);
     }
 }

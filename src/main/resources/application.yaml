@@ -95,3 +95,22 @@ freshslot:
       - store-id: store-0850   # Labor Day full-day closure, this store only
         date: 2026-09-07
         closed: true
+    # The R-11a AUTO_CARE service menu (durations stay whole hours >= 1 — the
+    # grid is the contract). Prices are integer cents; they feed the PRD 14
+    # fee schedule in a later work package.
+    auto-care-menu:
+      - code: OIL_CHANGE
+        duration-hours: 1
+        price-cents: 4999
+      - code: TIRE_ROTATION
+        duration-hours: 1
+        price-cents: 2999
+      - code: BRAKE_SERVICE
+        duration-hours: 2
+        price-cents: 19999
+      - code: FULL_DETAIL
+        duration-hours: 3
+        price-cents: 14999
+    # R-10e surge steps in cents by tier index (0 / 1 / 2); the tier math is
+    # integer cross-multiplication, the dollars bind with PRD 14.
+    surge-steps-cents: [0, 200, 500]

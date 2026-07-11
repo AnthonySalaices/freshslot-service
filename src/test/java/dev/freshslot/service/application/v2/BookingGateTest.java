@@ -1,0 +1,293 @@
+package dev.freshslot.service.application.v2;
+
+import dev.freshslot.service.domain.BookingPolicy;
+import dev.freshslot.service.domain.BookingPolicyProperties;
+import dev.freshslot.service.domain.DomainException;
+import dev.freshslot.service.domain.ErrorCode;
+import dev.freshslot.service.domain.flight.WeatherCondition;
+import dev.freshslot.service.domain.pool.PoolType;
+import dev.freshslot.service.domain.store.HolidayOverride;
+import dev.freshslot.service.domain.store.Store;
+import dev.freshslot.service.domain.store.StoreCatalogV2;
+import dev.freshslot.service.domain.store.V2ServiceType;
+import dev.freshslot.service.domain.store.WindowGrid;
+import dev.freshslot.service.domain.v2.V2Policy;
+import dev.freshslot.service.domain.v2.V2PolicyProperties;
+import dev.freshslot.service.weather.RequestWeather;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.env.StandardEnvironment;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * The R-7a chain order as executable facts (WORK-PACKAGES WP2 risk 3): which
+ * error wins on multi-fault requests — AC-7.7, AC-8.10, the DR-3 controlled
+ * trio placement — plus the per-type field legality of stage 1. Stages 1–9
+ * are pure, so no database is involved; the stage list itself is pinned as
+ * data.
+ */
+class BookingGateTest {
+
+    /** Monday 2026-07-13 08:00 in Boston, 07:00 in Chicago. */
+    private static final Instant NOW = Instant.parse("2026-07-13T12:00:00Z");
+    private static final LocalDate BLACKOUT = LocalDate.of(2026, 11, 26);
+
+    private final BookingPolicy policy = new BookingPolicy(
+            new BookingPolicyProperties(8, 20, 3, 8, 1, 2, 1, 3, 7, List.of()));
+
+    /** Boston Beacon, closed (holiday override) on the Thanksgiving blackout. */
+    private final Store boston = new Store("store-0202", 202, "Boston Beacon", "02108",
+            new BigDecimal("42.3577"), new BigDecimal("-71.0637"),
+            Set.of(V2ServiceType.DELIVERY, V2ServiceType.PICKUP,
+                    V2ServiceType.DRONE_DELIVERY, V2ServiceType.AUTO_CARE),
+            List.of("02108", "02116"), Map.of(),
+            Map.of(BLACKOUT, new HolidayOverride(BLACKOUT, true, null, null)));
+
+    private final Store chicago = new Store("store-0460", 460, "Chicago Loop", "60601",
+            new BigDecimal("41.8858"), new BigDecimal("-87.6229"),
+            Set.of(V2ServiceType.values()), List.of("60601"), Map.of(), Map.of());
+
+    private WeatherCondition sky = WeatherCondition.CLEAR;
+    private boolean rxAllowanceHeld = false;
+
+    private final BookingGate gate = new BookingGate(
+            catalogOf(),
+            new WindowGrid(policy),
+            policy,
+            new V2Policy(new V2PolicyProperties(null, null, null, null, null)),
+            BLACKOUT::equals,
+            new RequestWeather(storeId -> sky, new StandardEnvironment()),
+            null, null, null, // pool/window/capacity ledgers: consume-side only
+            new RxLimitLedger(null) {
+                @Override
+                public boolean isHeld(String customerId) {
+                    return rxAllowanceHeld;
+                }
+            });
+
+    private StoreCatalogV2 catalogOf() {
+        return new StoreCatalogV2() {
+            @Override
+            public List<Store> all() {
+                return List.of(boston, chicago);
+            }
+
+            @Override
+            public Optional<Store> byId(String storeId) {
+                return all().stream().filter(s -> s.storeId().equals(storeId)).findFirst();
+            }
+
+            @Override
+            public Optional<Store> resolve(String zip, V2ServiceType serviceType) {
+                return all().stream()
+                        .filter(s -> s.serves(zip) && s.offers(serviceType)).findFirst();
+            }
+        };
+    }
+
+    private static BookingCommand.Draft droneDraft(String windowId, String payload,
+                                                   String lat, String lon) {
+        return new BookingCommand.Draft(windowId, "cust-1", "STANDARD",
+                new BigDecimal(payload), new BigDecimal(lat), new BigDecimal(lon),
+                null, null, null, null, null);
+    }
+
+    private static BookingCommand.Draft rxDraft(String windowId, Boolean controlled) {
+        return new BookingCommand.Draft(windowId, "cust-1", "STANDARD",
+                null, null, null, "rx_1", controlled, null, null, null);
+    }
+
+    private ErrorCode bookFails(BookingCommand.Draft draft) {
+        return assertThrows(DomainException.class,
+                () -> gate.validate(draft, BookingGate.Mode.BOOK, null, NOW)).code();
+    }
+
+    // --- The stage list as data ---
+
+    @Test
+    void stageEnumPinsTheChainOrder() {
+        assertEquals(List.of("EXISTENCE_VALIDATION", "STORE_OPEN", "ELIGIBILITY", "BLACKOUT",
+                        "HORIZON", "CUTOFF", "WEATHER", "PAYLOAD_RANGE", "RX_COMPLIANCE",
+                        "POOL", "CAPACITY"),
+                List.of(BookingGate.Stage.values()).stream().map(Enum::name).toList());
+    }
+
+    // --- Multi-fault ordering (AC-7.7 / AC-8.10 / R-6e) ---
+
+    @Test
+    void storeOpenBeatsBlackoutOnAClosedBlackoutDay() {
+        // 2026-11-26 is both blacked out AND a full-day closure for Boston.
+        assertEquals(ErrorCode.STORE_CLOSED,
+                bookFails(droneDraft("w2-0202-20261126-DRONE_DELIVERY-1000",
+                        "1.00", "42.3577", "-71.0637")));
+    }
+
+    @Test
+    void blackoutBeatsHorizon() {
+        // 2026-11-26 is also far beyond the STANDARD horizon; blackout answers.
+        assertEquals(ErrorCode.BLACKOUT_DATE,
+                bookFails(rxDraft("w2-0460-20261126-RX_DELIVERY-1000", null)));
+    }
+
+    @Test
+    void cutoffBeatsWeather() {
+        sky = WeatherCondition.FOG;
+        // The same-day 08:00 flight is past its 07:30 cutoff AND grounded.
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                bookFails(droneDraft("w2-0202-20260713-DRONE_DELIVERY-0800",
+                        "1.00", "42.3577", "-71.0637")));
+    }
+
+    @Test
+    void weatherBeatsPayload() {
+        sky = WeatherCondition.FOG;
+        // Same-day, pre-cutoff, grounded AND 9.99 lbs: weather answers first.
+        assertEquals(ErrorCode.WEATHER_GROUNDED,
+                bookFails(droneDraft("w2-0202-20260713-DRONE_DELIVERY-1400",
+                        "9.99", "42.3577", "-71.0637")));
+    }
+
+    @Test
+    void weatherGroundsTodayOnly() {
+        sky = WeatherCondition.HIGH_WINDS;
+        // Tomorrow is not forecast (R-8e): the same store books for 07-14.
+        gate.validate(droneDraft("w2-0202-20260714-DRONE_DELIVERY-1000",
+                "1.00", "42.3577", "-71.0637"), BookingGate.Mode.BOOK, null, NOW);
+    }
+
+    // --- Stage 8 boundaries (AC-8.1 / AC-8.2, SEED-DATA trio) ---
+
+    @Test
+    void payloadFiveExactlyBooksAndFiveOhOneDoesNot() {
+        BookingCommand command = gate.validate(
+                droneDraft("w2-0202-20260714-DRONE_DELIVERY-1000", "5.00", "42.3577", "-71.0637"),
+                BookingGate.Mode.BOOK, null, NOW);
+        assertEquals(List.of(10, 11), command.plan().hours()); // flight + recharge
+        assertEquals(PoolType.DRONE, command.plan().poolType());
+        assertEquals(ErrorCode.PAYLOAD_EXCEEDED,
+                bookFails(droneDraft("w2-0202-20260714-DRONE_DELIVERY-1000",
+                        "5.01", "42.3577", "-71.0637")));
+    }
+
+    @Test
+    void rangeBoundaryHonorsTheContractualRounding() {
+        // Raw 10.0048 mi rounds to 10.00 and books; one ten-thousandth of a
+        // degree further rounds to 10.01 and does not.
+        gate.validate(droneDraft("w2-0202-20260714-DRONE_DELIVERY-1000",
+                "1.00", "42.5025", "-71.0637"), BookingGate.Mode.BOOK, null, NOW);
+        assertEquals(ErrorCode.OUT_OF_RANGE,
+                bookFails(droneDraft("w2-0202-20260714-DRONE_DELIVERY-1000",
+                        "1.00", "42.5026", "-71.0637")));
+    }
+
+    // --- Stage 1 existence: the drone envelope is a 404, not a rule failure ---
+
+    @Test
+    void outOfEnvelopeDroneHourDoesNotExist() {
+        // July curfew: last start 18:00; 19:00 is off-envelope → SLOT_NOT_FOUND.
+        assertEquals(ErrorCode.SLOT_NOT_FOUND,
+                bookFails(droneDraft("w2-0202-20260714-DRONE_DELIVERY-1900",
+                        "1.00", "42.3577", "-71.0637")));
+    }
+
+    // --- Stage 9: the controlled trio at DR-3's position ---
+
+    @Test
+    void controlledHorizonEvaluatesAtRxCompliance() {
+        // 3 days out passes the STANDARD tier horizon (stage 5) and fails the
+        // controlled 2-day rule at stage 9.
+        assertEquals(ErrorCode.HORIZON_EXCEEDED,
+                bookFails(rxDraft("w2-0460-20260716-RX_DELIVERY-1400", true)));
+        // 2 days out books.
+        gate.validate(rxDraft("w2-0460-20260715-RX_DELIVERY-1400", true),
+                BookingGate.Mode.BOOK, null, NOW);
+    }
+
+    @Test
+    void secondControlledOrderAnswersRxLimitAtStageNine() {
+        rxAllowanceHeld = true;
+        assertEquals(ErrorCode.RX_LIMIT,
+                bookFails(rxDraft("w2-0460-20260715-RX_DELIVERY-1400", true)));
+        // Non-controlled orders never trip the limit (AC-9.4).
+        gate.validate(rxDraft("w2-0460-20260715-RX_DELIVERY-1400", null),
+                BookingGate.Mode.BOOK, null, NOW);
+    }
+
+    @Test
+    void controlledRescheduleIsForbiddenButBlackoutStillWins() {
+        BookingCommand.Draft nearTarget = rxDraft("w2-0460-20260714-RX_DELIVERY-1400", true);
+        assertEquals(ErrorCode.RX_RESCHEDULE_FORBIDDEN,
+                assertThrows(DomainException.class, () -> gate.validate(nearTarget,
+                        BookingGate.Mode.RESCHEDULE, V2ServiceType.RX_DELIVERY, NOW)).code());
+        // DR-3: a controlled reschedule onto a blackout date answers
+        // BLACKOUT_DATE — the earlier gate wins.
+        BookingCommand.Draft blackoutTarget = rxDraft("w2-0460-20261126-RX_DELIVERY-1400", true);
+        assertEquals(ErrorCode.BLACKOUT_DATE,
+                assertThrows(DomainException.class, () -> gate.validate(blackoutTarget,
+                        BookingGate.Mode.RESCHEDULE, V2ServiceType.RX_DELIVERY, NOW)).code());
+    }
+
+    // --- The type lock (R-7h) sits at stage 1, after existence ---
+
+    @Test
+    void crossTypeRescheduleLocksBeforeFieldLegality() {
+        // A drone reservation aimed at an RX window: the stored drone fields
+        // would be "alien" to RX, but the lock answers, not VALIDATION_ERROR.
+        BookingCommand.Draft target = new BookingCommand.Draft(
+                "w2-0460-20260715-RX_DELIVERY-1400", "cust-1", "STANDARD",
+                new BigDecimal("4.20"), new BigDecimal("42.3505"), new BigDecimal("-71.0763"),
+                null, null, null, null, null);
+        assertEquals(ErrorCode.CROSS_TYPE_RESCHEDULE,
+                assertThrows(DomainException.class, () -> gate.validate(target,
+                        BookingGate.Mode.RESCHEDULE, V2ServiceType.DRONE_DELIVERY, NOW)).code());
+    }
+
+    // --- Stage 1 per-type field legality (R-9c / R-10h / R-11h) ---
+
+    @Test
+    void alienFieldsAnswerValidationError() {
+        assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
+                "w2-0460-20260715-ON_DEMAND-1000", "cust-1", "STANDARD",
+                new BigDecimal("1.00"), null, null, null, null, null, null, null)));
+        assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
+                "w2-0460-20260713-ON_DEMAND-1000", "cust-1", "STANDARD",
+                null, null, null, "rx_1", null, null, null, null)));
+    }
+
+    @Test
+    void signatureRequiredCannotBeDisabled() {
+        assertEquals(ErrorCode.VALIDATION_ERROR, bookFails(new BookingCommand.Draft(
+                "w2-0460-20260715-RX_DELIVERY-1400", "cust-1", "STANDARD",
+                null, null, null, "rx_1", null, null, Boolean.FALSE, null)));
+    }
+
+    @Test
+    void rxDefaultsAreServerSet() {
+        BookingCommand command = gate.validate(rxDraft("w2-0460-20260715-RX_DELIVERY-1400", null),
+                BookingGate.Mode.BOOK, null, NOW);
+        assertEquals(Boolean.FALSE, command.controlled());
+        assertEquals(Boolean.TRUE, command.idVerificationRequired());
+        assertEquals(Boolean.TRUE, command.signatureRequired());
+    }
+
+    // --- ON_DEMAND horizon override (R-10b) ---
+
+    @Test
+    void onDemandBooksTodayAndOnlyToday() {
+        gate.validate(new BookingCommand.Draft("w2-0460-20260713-ON_DEMAND-1000",
+                        "cust-1", "STANDARD", null, null, null, null, null, null, null, null),
+                BookingGate.Mode.BOOK, null, NOW);
+        assertEquals(ErrorCode.HORIZON_EXCEEDED, bookFails(new BookingCommand.Draft(
+                "w2-0460-20260714-ON_DEMAND-1000", "cust-1", "STANDARD",
+                null, null, null, null, null, null, null, null)));
+    }
+}

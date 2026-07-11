@@ -1,0 +1,279 @@
+package dev.freshslot.service.application.v2;
+
+import dev.freshslot.service.application.CapacityLedger;
+import dev.freshslot.service.domain.BookingPolicy;
+import dev.freshslot.service.domain.DomainException;
+import dev.freshslot.service.domain.SlotId;
+import dev.freshslot.service.domain.pool.CommitmentPlan;
+import dev.freshslot.service.domain.store.Store;
+import dev.freshslot.service.domain.store.StoreCatalogV2;
+import dev.freshslot.service.domain.store.V2ServiceType;
+import dev.freshslot.service.domain.store.WindowGrid;
+import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.domain.v2.V2Policy;
+import dev.freshslot.service.persistence.v2.V2ReservationEntity;
+import dev.freshslot.service.persistence.v2.V2ReservationRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+
+/**
+ * v2 reservation lifecycle: create, read, reschedule, cancel — every
+ * booking-shaped operation running the {@link BookingGate} chain and the §5.4
+ * two-phase discipline: sweep, then row preparation in short transactions,
+ * then ONE booking transaction holding one pooled connection for the guarded
+ * counter updates (canonical §5.3 order) and the entity write. Any throw
+ * rolls the whole transaction back — preserve-on-failure is the transaction,
+ * not compensation logic.
+ *
+ * <p>A reschedule merges its source-release and target-consume pool plans
+ * into one sorted delta map (§5.2): overlapping hours net to zero and touch
+ * nothing, and opposing reschedules cannot deadlock because every writer
+ * walks pool rows in the same ascending-PK pass.
+ */
+@Service
+public class V2ReservationService {
+
+    private final BookingGate gate;
+    private final PoolLedger poolLedger;
+    private final WindowLedger windowLedger;
+    private final CapacityLedger capacityLedger;
+    private final RxLimitLedger rxLimit;
+    private final V2ReservationRepository reservations;
+    private final StoreCatalogV2 catalog;
+    private final WindowGrid grid;
+    private final BookingPolicy bookingPolicy;
+    private final V2Policy v2Policy;
+    private final HoldSweeper sweeper;
+    private final MutationTracker mutations;
+    private final TransactionTemplate bookingTx;
+
+    public V2ReservationService(BookingGate gate, PoolLedger poolLedger, WindowLedger windowLedger,
+                                CapacityLedger capacityLedger, RxLimitLedger rxLimit,
+                                V2ReservationRepository reservations, StoreCatalogV2 catalog,
+                                WindowGrid grid, BookingPolicy bookingPolicy, V2Policy v2Policy,
+                                HoldSweeper sweeper, MutationTracker mutations,
+                                PlatformTransactionManager transactionManager) {
+        this.gate = gate;
+        this.poolLedger = poolLedger;
+        this.windowLedger = windowLedger;
+        this.capacityLedger = capacityLedger;
+        this.rxLimit = rxLimit;
+        this.reservations = reservations;
+        this.catalog = catalog;
+        this.grid = grid;
+        this.bookingPolicy = bookingPolicy;
+        this.v2Policy = v2Policy;
+        this.sweeper = sweeper;
+        this.mutations = mutations;
+        this.bookingTx = new TransactionTemplate(transactionManager);
+    }
+
+    public V2ReservationEntity book(BookingCommand.Draft draft, Instant now) {
+        // Stages 1–9, no side effects; also resolves the commitment plan the
+        // prepare phase below needs.
+        BookingCommand command = gate.validate(draft, BookingGate.Mode.BOOK, null, now);
+
+        // §5.4 phase 1+2: sweep, then row creation — each in its own short
+        // transaction, all strictly BEFORE the booking transaction opens.
+        sweeper.sweep(command.store().storeId(), command.windowId().date());
+        prepareRows(command);
+
+        String reservationId = "res2-" + UUID.randomUUID();
+        return bookingTx.execute(status -> {
+            gate.consume(command, RxLimitLedger.RESERVATION, reservationId);
+            V2ReservationEntity saved = reservations.save(newEntity(reservationId, command, now));
+            mutations.count(command.store().storeId(), command.windowId().date());
+            return saved;
+        });
+    }
+
+    @Transactional(readOnly = true)
+    public V2ReservationEntity get(String reservationId) {
+        // v1 res- ids answer 404 here too (DR-7): they are simply not in this table.
+        return reservations.findById(reservationId)
+                .orElseThrow(() -> DomainException.reservationNotFound(reservationId));
+    }
+
+    public V2ReservationEntity reschedule(String reservationId, String rawNewWindowId, Instant now) {
+        // Row preparation for the move, outside the transaction (the v1
+        // reschedule pattern): creating rows the chain later rejects is
+        // harmless and unobservable; all rule checks happen transactionally
+        // below. The pre-pass is lenient — any rejection replays in-tx with
+        // the proper error and precedence.
+        reservations.findById(reservationId).ifPresent(existing -> {
+            sweeper.sweep(existing.storeId(), existing.date());
+            try {
+                BookingCommand target = gate.validate(draftFor(existing, rawNewWindowId),
+                        BookingGate.Mode.RESCHEDULE, existing.serviceType(), now);
+                sweeper.sweep(target.store().storeId(), target.windowId().date());
+                prepareRows(target);
+                // Release-side rows exist since booking consumed them; only
+                // the merged map's fresh target hours can be missing, and
+                // prepareRows above already covered those.
+            } catch (DomainException invalidTarget) {
+                // Rejected in the transaction below, at its chain position.
+            }
+        });
+
+        return bookingTx.execute(status -> {
+            V2ReservationEntity reservation = reservations.findById(reservationId)
+                    .orElseThrow(() -> DomainException.reservationNotFound(reservationId));
+            if (!reservation.isConfirmed()) {
+                throw DomainException.reservationCancelled(reservationId);
+            }
+            if (rawNewWindowId == null || rawNewWindowId.isBlank()) {
+                throw DomainException.validation("Body field 'newWindowId' is required");
+            }
+            if (rawNewWindowId.equals(reservation.windowId())) {
+                return reservation; // idempotent no-op, before target validation (R-4d)
+            }
+
+            // The full chain on the target, with the RESERVATION's stored tier
+            // and type fields (R-8h) — type lock and the controlled
+            // no-reschedule rule included. Any throw rolls everything back:
+            // the original stays untouched in every committed hour (AC-11.8).
+            BookingCommand target = gate.validate(draftFor(reservation, rawNewWindowId),
+                    BookingGate.Mode.RESCHEDULE, reservation.serviceType(), now);
+
+            // §5.2: source release and target consume as ONE sorted delta pass.
+            poolLedger.applyDelta(CommitmentPlan.merged(target.plan(), planOf(reservation)));
+            moveWindowUnits(reservation, target);
+
+            String sourceStoreId = reservation.storeId();
+            LocalDate sourceDate = reservation.date();
+            reservation.moveTo(target.windowIdValue(), target.store().storeId(),
+                    target.windowId().date(), now);
+            // Once per affected (store, date) — two counts only when the
+            // scopes differ (§8.3).
+            mutations.count(reservation.storeId(), reservation.date());
+            if (!sourceStoreId.equals(reservation.storeId()) || !sourceDate.equals(reservation.date())) {
+                mutations.count(sourceStoreId, sourceDate);
+            }
+            return reservation;
+        });
+    }
+
+    /** Idempotent: cancelling twice releases every committed unit exactly once (G14). */
+    public void cancel(String reservationId, Instant now) {
+        V2ReservationEntity reservation = reservations.findById(reservationId)
+                .orElseThrow(() -> DomainException.reservationNotFound(reservationId));
+        sweeper.sweep(reservation.storeId(), reservation.date());
+
+        bookingTx.execute(status -> {
+            // G14: rowcount 1 elects THIS caller to release; 0 means another
+            // cancel already did — idempotent 204, nothing freed twice.
+            if (reservations.markCancelled(reservationId, now) == 0) {
+                return null;
+            }
+            CommitmentPlan plan = planOf(reservation);
+            if (plan != null) {
+                poolLedger.releasePlan(plan); // G4 per hour, ascending PK
+            }
+            if (reservation.serviceType().isV1Pair()) {
+                capacityLedger.release(v1SlotIdOf(reservation)); // G2
+            } else if (reservation.serviceType() != V2ServiceType.AUTO_CARE) {
+                windowLedger.release(reservation.windowId()); // G6
+            }
+            if (reservation.isControlledRx()) {
+                rxLimit.release(reservation.customerId(), reservationId); // G8
+            }
+            mutations.count(reservation.storeId(), reservation.date());
+            return null;
+        });
+    }
+
+    /** §5.4 phase 2: every ledger row the booking touches, created outside the transaction. */
+    private void prepareRows(BookingCommand command) {
+        if (command.plan() != null) {
+            poolLedger.prepare(command.plan());
+        }
+        if (command.serviceType().isV1Pair()) {
+            SlotId slot = SlotId.parse(command.v1SlotId()).orElseThrow();
+            capacityLedger.prepare(slot, bookingPolicy.capacityFor(slot.startHour()));
+        } else if (command.serviceType() != V2ServiceType.AUTO_CARE) {
+            windowLedger.prepare(command.windowId(), grid.bookingCapFor(
+                    command.serviceType(), command.windowId().start().getHour()));
+        }
+    }
+
+    /**
+     * The §5.3 order-2 pass: a reschedule's two window-cap rows, ascending by
+     * window id — release and consume interleave by PK, never by role,
+     * mirroring the pool pass. AUTO_CARE moves nothing here (no rows).
+     */
+    private void moveWindowUnits(V2ReservationEntity reservation, BookingCommand target) {
+        V2ServiceType type = reservation.serviceType();
+        if (type == V2ServiceType.AUTO_CARE) {
+            return;
+        }
+        if (type.isV1Pair()) {
+            String releaseId = v1SlotIdOf(reservation);
+            String consumeId = target.v1SlotId();
+            if (consumeId.compareTo(releaseId) < 0) {
+                capacityLedger.consume(SlotId.parse(consumeId).orElseThrow()); // G1
+                capacityLedger.release(releaseId);                             // G2
+            } else {
+                capacityLedger.release(releaseId);
+                capacityLedger.consume(SlotId.parse(consumeId).orElseThrow());
+            }
+            return;
+        }
+        String releaseId = reservation.windowId();
+        String consumeId = target.windowIdValue();
+        if (consumeId.compareTo(releaseId) < 0) {
+            windowLedger.consume(consumeId); // G5
+            windowLedger.release(releaseId); // G6
+        } else {
+            windowLedger.release(releaseId);
+            windowLedger.consume(consumeId);
+        }
+    }
+
+    /** The reservation's stored fields as a gate draft (R-8h) targeting a new window. */
+    private static BookingCommand.Draft draftFor(V2ReservationEntity reservation, String newWindowId) {
+        return new BookingCommand.Draft(newWindowId, reservation.customerId(),
+                reservation.customerTier().name(), reservation.payloadLbs(),
+                reservation.dropoffLat(), reservation.dropoffLon(), reservation.rxRef(),
+                reservation.controlled(), reservation.idVerificationRequired(),
+                reservation.signatureRequired(), reservation.serviceCode());
+    }
+
+    /** The reservation's live commitment plan, rebuilt from its stored fields; null for the v1 pair. */
+    private CommitmentPlan planOf(V2ReservationEntity reservation) {
+        WindowId id = WindowId.parse(reservation.windowId()).orElseThrow();
+        int duration = reservation.serviceType() == V2ServiceType.AUTO_CARE
+                ? v2Policy.autoCareDurationHours(reservation.serviceCode()).orElse(1)
+                : 1;
+        return CommitmentPlan.forBooking(id, duration, bookingPolicy.lastSlotHour()).orElse(null);
+    }
+
+    /** DR-2: the store-own-ZIP v1 slot this reservation's window consumes. */
+    private String v1SlotIdOf(V2ReservationEntity reservation) {
+        Store store = catalog.byId(reservation.storeId())
+                .orElseThrow(() -> DomainException.storeNotFound(reservation.storeId()));
+        return WindowId.parse(reservation.windowId()).orElseThrow().toV1SlotId(store);
+    }
+
+    private static V2ReservationEntity newEntity(String reservationId, BookingCommand command,
+                                                 Instant now) {
+        V2ReservationEntity entity = new V2ReservationEntity(reservationId,
+                command.windowIdValue(), command.store().storeId(), command.windowId().date(),
+                command.serviceType(), command.customerId(), command.tier(), now);
+        switch (command.serviceType()) {
+            case DRONE_DELIVERY -> entity.attachDroneFields(
+                    command.payloadLbs(), command.dropoffLat(), command.dropoffLon());
+            case RX_DELIVERY -> entity.attachRxFields(command.rxRef(), command.controlled(),
+                    command.idVerificationRequired(), command.signatureRequired());
+            case AUTO_CARE -> entity.attachServiceCode(command.serviceCode());
+            default -> {
+            }
+        }
+        return entity;
+    }
+}
