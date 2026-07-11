@@ -108,41 +108,41 @@ and walkable on the injected clock.
 **AC-17.1 (default reduces to R-10c).** A booking with no `itemCount`, and
 bookings with `itemCount` 1 and 30, are accepted at exactly end − 30 and
 rejected 422 `CUTOFF_PASSED` one minute later — byte-identical behavior to
-PRD 10; suite rows OND-007/OND-008/OND-009 stay green unmodified.
+PRD 10, whose existing end−30 boundary rows stay green unmodified. *(PKT-001)*
 
 **AC-17.2 (shifted deadline, exact).** On the 18:00–20:00 window,
 `itemCount = 45` books at exactly 19:15 and → 422 `CUTOFF_PASSED` at
-19:16; `itemCount = 90` books at exactly 18:30 and fails at 18:31.
+19:16; `itemCount = 90` books at exactly 18:30 and fails at 18:31. *(PKT-005, PKT-006, PKT-007, PKT-014)*
 
 **AC-17.3 (the floor boundary).** On the same window at 19:30,
 `itemCount = 30` → 201 and `itemCount = 31` → 422 `CUTOFF_PASSED`; at
-19:29 both book.
+19:29 both book. *(PKT-002, PKT-003, PKT-004)*
 
 **AC-17.4 (ceiling and precedence).** `itemCount = 91` → 422
 `ORDER_TOO_LARGE` at 06:00 (early is irrelevant); the same request at
 19:45 → 422 `CUTOFF_PASSED` (cutoff stage precedes the envelope stage,
-R-7a order); `itemCount = 90` at 06:00 → 201.
+R-7a order); `itemCount = 90` at 06:00 → 201. *(PKT-008, PKT-009)*
 
 **AC-17.5 (validation and alien field).** `itemCount` of 0, −3, 2.5, or
 `"12"` → 400 `VALIDATION_ERROR`; `itemCount` on a DRONE_DELIVERY,
 RX_DELIVERY, AUTO_CARE, DELIVERY, or PICKUP request → 400
 `VALIDATION_ERROR` (R-10h pattern); any `itemCount` on a v1 endpoint →
-400 `VALIDATION_ERROR` (frozen surface).
+400 `VALIDATION_ERROR` (frozen surface). *(PKT-010, PKT-011, PKT-012, PKT-013; registry FS2-PICKTIME-002)*
 
 **AC-17.6 (listings basket-agnostic).** An ON_DEMAND listing at 18:45
 still shows the 18:00–20:00 window with `cutoffAt` = 19:30, regardless of
 any large baskets booked into it; no availability field varies with
-`itemCount`.
+`itemCount`. *(PKT-015)*
 
 **AC-17.7 (hold outlives the personal deadline).** A 60-item hold on
 18:00–20:00 created at 18:56 (deadline 19:00) confirms successfully at
 19:04 (`now ≤ expiresAt`); a fresh 60-item booking at 19:04 → 422
-`CUTOFF_PASSED`. Both R-12b and R-17b hold simultaneously.
+`CUTOFF_PASSED`. Both R-12b and R-17b hold simultaneously. *(registry FS2-PICKTIME-002)*
 
 **AC-17.8 (reschedule carries the basket).** A 45-item reservation on
 14:00–16:00 rescheduled at 17:20 to 18:00–20:00 succeeds (17:20 ≤ 19:15);
 the same move attempted at 19:16 fails 422 `CUTOFF_PASSED` and the
-original reservation and fee are preserved (R-4b).
+original reservation and fee are preserved (R-4b). *(registry FS2-PICKTIME-002)*
 
 *(Suite case ids to be assigned by QA at decision-table time; rows must
 trace 1:1 to the ACs above per the gap-analysis gate.)*
