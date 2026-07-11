@@ -1,6 +1,7 @@
 package dev.freshslot.service.application.v2;
 
 import dev.freshslot.service.cache.CacheStatus;
+import dev.freshslot.service.cache.V2Caches;
 import dev.freshslot.service.domain.BlackoutCalendar;
 import dev.freshslot.service.domain.BookingPolicy;
 import dev.freshslot.service.domain.CustomerTier;
@@ -14,6 +15,8 @@ import dev.freshslot.service.domain.store.StoreCatalogV2;
 import dev.freshslot.service.domain.store.V2ServiceType;
 import dev.freshslot.service.domain.store.WindowGrid;
 import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.domain.v2.FeeQuote;
+import dev.freshslot.service.domain.v2.SurgeSchedule;
 import dev.freshslot.service.domain.v2.V2Policy;
 import dev.freshslot.service.persistence.SlotCapacityRepository;
 import dev.freshslot.service.persistence.v2.HoldEntity;
@@ -49,9 +52,19 @@ import java.util.OptionalInt;
  * covered hours (DR-9), and the v1 pair reading the real {@code slot_capacity}
  * ledger (DR-2). Windows with {@code remaining = 0} are omitted. Same-day
  * drone listings carry the effective weather and empty out when grounded
- * (R-8e/DR-10). Every read sweeps expired holds first (§8.1 — a no-op seam
- * until holds land). The result carries a hardcoded {@link CacheStatus#MISS}
- * so the signature never changes when the L2 cache decorates this service.
+ * (R-8e/DR-10). Every listed window quotes the requesting tier's fees
+ * (R-14c; DR-4 exempts only the unfiltered AUTO_CARE capacity view). Every
+ * read sweeps expired holds first (§8.1).
+ *
+ * <p>Listings sit behind the PRD 16 L2 cache: keyed
+ * (store, date, type, tier, serviceCodeOr-), TTL on the system clock,
+ * BYPASSed entirely by test-header requests (R-16f). A HIT never serves a
+ * time verdict from the cache (R-16c): the cutoff filter re-applies against
+ * the request clock, and the grounded/horizon emptiness verdicts are
+ * recomputed — if either flipped since population, the entry is recomputed
+ * as a MISS. Counter freshness inside the TTL is the R-16d eviction map's
+ * job, wired through {@code MutationTracker}. {@code capacityFor} and
+ * {@code poolsFor} bypass the cache by design (R-16a).
  */
 @Service
 public class V2AvailabilityService {
@@ -69,13 +82,14 @@ public class V2AvailabilityService {
     private final HoldSweeper sweeper;
     private final HoldRepository holds;
     private final WaitlistService waitlist;
+    private final V2Caches caches;
 
     public V2AvailabilityService(StoreCatalogV2 catalog, WindowGrid grid, V2Policy v2Policy,
                                  BookingPolicy bookingPolicy, BlackoutCalendar blackouts,
                                  SlotCapacityRepository slotLedger, ResourcePoolRepository pools,
                                  PoolHourRepository poolHours, V2WindowCapacityRepository windowCaps,
                                  RequestWeather weather, HoldSweeper sweeper,
-                                 HoldRepository holds, WaitlistService waitlist) {
+                                 HoldRepository holds, WaitlistService waitlist, V2Caches caches) {
         this.catalog = catalog;
         this.grid = grid;
         this.v2Policy = v2Policy;
@@ -89,6 +103,7 @@ public class V2AvailabilityService {
         this.sweeper = sweeper;
         this.holds = holds;
         this.waitlist = waitlist;
+        this.caches = caches;
     }
 
     public record AvailabilityResult(DayWindows day, CacheStatus cacheStatus) {
@@ -101,8 +116,18 @@ public class V2AvailabilityService {
                              List<OfferedWindow> windows) {
     }
 
+    /** {@code fees} is null only on unfiltered AUTO_CARE rows (DR-4). */
     public record OfferedWindow(WindowGrid.Window window, int capacity, int remaining,
-                                OffsetDateTime cutoffAt, String serviceCode) {
+                                OffsetDateTime cutoffAt, String serviceCode, FeeQuote fees) {
+    }
+
+    /**
+     * One cached availability entry (the §10.1 {@code DayState}): the full
+     * computed day plus the population-time emptiness verdicts a HIT must
+     * re-check. Counts and quotes inside it stay fresh via the R-16d eviction
+     * map; time verdicts are re-derived on every serve (R-16c).
+     */
+    private record DayState(DayWindows day, boolean dateOutOfRange) {
     }
 
     /** The §2.4 capacity mirror: counters for one window, never cutoff-filtered. */
@@ -174,8 +199,33 @@ public class V2AvailabilityService {
         if (!store.offers(query.serviceType())) {
             throw DomainException.serviceNotOffered(store.storeId(), query.serviceType().name());
         }
-        sweeper.sweep(store.storeId(), query.date()); // §8.1: reads surface no lapsed hold
+        // §8.1 + §10.2: sweep BEFORE the cache is consulted — if the sweep
+        // released anything, its post-commit eviction has already removed the
+        // entry and this read proceeds as a MISS on fresh counters.
+        sweeper.sweep(store.storeId(), query.date());
 
+        if (caches.bypassRequested()) {
+            // R-16f: pinned-clock/pinned-sky requests see the source of truth
+            // and never populate an entry an unpinned request could be served.
+            return new AvailabilityResult(compute(store, query, now).day(), CacheStatus.BYPASS);
+        }
+        String key = V2Caches.availabilityKey(store.storeId(), query.date(), query.serviceType(),
+                query.tier(), query.serviceCode());
+        if (caches.availability().getIfPresent(key) instanceof DayState state) {
+            DayWindows refiltered = refilter(state, store, query, now);
+            if (refiltered != null) {
+                return new AvailabilityResult(refiltered, CacheStatus.HIT);
+            }
+            // A time verdict flipped since population; fall through and recompute.
+        }
+        long epoch = caches.availabilityEpochNow(); // BEFORE the compute (see V2Caches)
+        DayState fresh = compute(store, query, now);
+        caches.putAvailabilityIfCurrent(key, fresh, epoch);
+        return new AvailabilityResult(fresh.day(), CacheStatus.MISS);
+    }
+
+    /** The full §2.4 pipeline against the source of truth (the MISS/BYPASS path). */
+    private DayState compute(Store store, Query query, Instant now) {
         boolean blackout = blackouts.isBlackout(query.date());
         // The full-day-closure flag; reduced holiday hours are not "closed".
         boolean storeClosed = StoreCatalogV2.effectiveHours(store, query.date()).isEmpty();
@@ -190,15 +240,45 @@ public class V2AvailabilityService {
             grounded = query.date().equals(today) && condition.grounds();
         }
 
+        boolean outOfRange = dateOutOfRange(store, query, now);
         List<OfferedWindow> windows = List.of();
-        if (!blackout && !storeClosed && !Boolean.TRUE.equals(grounded)
-                && !dateOutOfRange(store, query, now)) {
+        if (!blackout && !storeClosed && !Boolean.TRUE.equals(grounded) && !outOfRange) {
             windows = collectOpenWindows(store, query, now);
         }
-        return new AvailabilityResult(
+        return new DayState(
                 new DayWindows(store, query.date(), query.serviceType(), query.tier(),
                         blackout, storeClosed, condition, grounded, windows),
-                CacheStatus.MISS);
+                outOfRange);
+    }
+
+    /**
+     * Serve a HIT (§10.2): re-derive every time verdict against THIS request's
+     * clock — the per-window cutoff filter (a window whose cutoff passed
+     * between two HITs vanishes, AC-16.8), same-day drone grounding, and the
+     * horizon/today emptiness. Returns null when an emptiness verdict flipped
+     * since population — the entry cannot answer and the caller recomputes.
+     * Counts and quotes are served as cached; R-16d keeps those fresh.
+     */
+    private DayWindows refilter(DayState state, Store store, Query query, Instant now) {
+        DayWindows day = state.day();
+        if (query.serviceType() == V2ServiceType.DRONE_DELIVERY) {
+            LocalDate today = now.atZone(store.zone()).toLocalDate();
+            boolean grounded = day.date().equals(today) && day.weather().grounds();
+            if (grounded != Boolean.TRUE.equals(day.grounded())) {
+                return null;
+            }
+        }
+        if (dateOutOfRange(store, query, now) != state.dateOutOfRange()) {
+            return null;
+        }
+        List<OfferedWindow> open = day.windows().stream()
+                .filter(window -> !now.isAfter(window.cutoffAt().toInstant()))
+                .toList();
+        if (open.size() == day.windows().size()) {
+            return day; // nothing aged out: byte-identical to the populating MISS
+        }
+        return new DayWindows(day.store(), day.date(), day.serviceType(), day.tier(),
+                day.blackout(), day.storeClosed(), day.weather(), day.grounded(), open);
     }
 
     /**
@@ -247,9 +327,29 @@ public class V2AvailabilityService {
             // The effective bound at compute time: what this window could
             // still hold plus what it already holds.
             offered.add(new OfferedWindow(window, booked + remaining, remaining, cutoffAt,
-                    query.serviceCode()));
+                    query.serviceCode(), quoteFor(query, window, counters)));
         }
         return offered;
+    }
+
+    /**
+     * The R-14c per-window quote for the requesting tier. ON_DEMAND surge
+     * reads the courier pool's utilization tier at compute time — a listed
+     * window has remaining &gt; 0, so U &lt; P and the tier is well-defined.
+     * The unfiltered AUTO_CARE capacity view prices nothing (DR-4).
+     */
+    private FeeQuote quoteFor(Query query, WindowGrid.Window window, Counters counters) {
+        if (query.serviceType() == V2ServiceType.AUTO_CARE && query.serviceCode() == null) {
+            return null;
+        }
+        int surgeTier = query.serviceType() == V2ServiceType.ON_DEMAND
+                ? SurgeSchedule.tierIndex(counters.peakCommitted(window), counters.poolSize())
+                : 0;
+        Integer menuPriceCents = query.serviceType() == V2ServiceType.AUTO_CARE
+                ? v2Policy.autoCareMenu().priceCents(query.serviceCode()).orElseThrow()
+                : null;
+        return v2Policy.feeSchedule().quote(query.serviceType(), query.tier(), surgeTier,
+                menuPriceCents);
     }
 
     /** The day's pool + window counters for one pool-gated type, read in two queries. */

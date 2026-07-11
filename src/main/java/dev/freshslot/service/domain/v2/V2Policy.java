@@ -24,6 +24,7 @@ public class V2Policy {
 
     private final V2PolicyProperties props;
     private final AutoCareMenu autoCareMenu;
+    private final FeeSchedule feeSchedule;
 
     public V2Policy(V2PolicyProperties props) {
         this.props = props;
@@ -32,6 +33,9 @@ public class V2Policy {
         this.autoCareMenu = props.autoCareMenu().isEmpty()
                 ? AutoCareMenu.shipped()
                 : AutoCareMenu.fromSeeds(props.autoCareMenu());
+        // The R-14a schedule binds from freshslot.v2.fees + surge-steps-cents;
+        // omitted entries fall back to the shipped normative numbers.
+        this.feeSchedule = FeeSchedule.fromConfig(props.fees(), props.surgeStepsCents());
     }
 
     public List<V2PolicyProperties.StoreSeed> storeSeeds() {
@@ -90,6 +94,21 @@ public class V2Policy {
     /** The G9 per-window waitlist depth bound (R-13b: 10). */
     public int waitlistDepth() {
         return props.waitlistDepth();
+    }
+
+    /** The G15 every-N mutation counter threshold (R-15b: 25). */
+    public int snapshotMutationThreshold() {
+        return props.snapshotMutationThreshold();
+    }
+
+    /** How many snapshots per (store, date) survive (R-15d: 20; seq never renumbers). */
+    public int snapshotRetention() {
+        return props.snapshotRetention();
+    }
+
+    /** The R-14a fee schedule with the R-10e surge dollars bound in. */
+    public FeeSchedule feeSchedule() {
+        return feeSchedule;
     }
 
     public AutoCareMenu autoCareMenu() {

@@ -10,6 +10,8 @@ import dev.freshslot.service.domain.store.StoreCatalogV2;
 import dev.freshslot.service.domain.store.V2ServiceType;
 import dev.freshslot.service.domain.store.WindowGrid;
 import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.domain.v2.FeeQuote;
+import dev.freshslot.service.domain.v2.SurgeSchedule;
 import dev.freshslot.service.domain.v2.V2Policy;
 import dev.freshslot.service.persistence.v2.HoldEntity;
 import dev.freshslot.service.persistence.v2.HoldRepository;
@@ -157,7 +159,8 @@ public class WaitlistService {
                 // G10: the rollback also returns the G9 seat taken above.
                 throw DomainException.alreadyWaitlisted(command.customerId(), windowId);
             }
-            mutations.count(command.store().storeId(), command.windowId().date());
+            mutations.count(command.store().storeId(), command.windowId().date(),
+                    command.serviceType());
             return entries.findById(waitlistId).orElseThrow();
         });
         return new EntryView(saved, positionOf(saved));
@@ -200,7 +203,7 @@ public class WaitlistService {
         bookingTx.executeWithoutResult(status -> {
             if (entries.markCancelledFromActive(waitlistId) == 1) {
                 windows.releaseSeat(entry.windowId());
-                mutations.count(entry.storeId(), entry.date());
+                mutations.count(entry.storeId(), entry.date(), entry.serviceType());
             }
         });
     }
@@ -322,7 +325,8 @@ public class WaitlistService {
             HoldEntity hold = promotionHold(promotee, now);
             holds.save(hold);
             windows.releaseSeat(promotee.entry().windowId()); // the entry left ACTIVE
-            mutations.count(freed.storeId(), freed.date());   // §8.3: promotion counts
+            mutations.count(freed.storeId(), freed.date(),    // §8.3: promotion counts
+                    promotee.command().serviceType());
         }
     }
 
@@ -432,11 +436,43 @@ public class WaitlistService {
             default -> {
             }
         }
-        // R-13f: the fee freezes at promotion-hold creation — zero schedule
-        // until PRD 14 lands, but the freeze point is pinned here.
-        hold.freezeFees(0, 0, 0);
+        // R-13f: the fee freezes at promotion-hold creation, quoted at the
+        // promotion instant — post-delta counters, i.e. exactly what an
+        // availability read after this commit shows. The promotee can capture
+        // a better price than join-time (surge fell) or worse (rose); that is
+        // the deliberate, explainable rule (PRD 14 §5).
+        FeeQuote fees = quoteFor(command);
+        hold.freezeFees(fees.baseFeeCents(), fees.surgeFeeCents(), fees.totalFeeCents());
         hold.attachWaitlistId(promotee.entry().waitlistId());
         return hold;
+    }
+
+    /**
+     * The R-14a/R-14b quote for a promotion at its instant. ON_DEMAND reads
+     * the courier pool's peak over the window's own covered hours (DR-9); a
+     * full hour clamps to the top tier so pricing can never throw (R-14e).
+     */
+    private FeeQuote quoteFor(BookingCommand command) {
+        int surgeTier = 0;
+        if (command.serviceType() == V2ServiceType.ON_DEMAND) {
+            String poolType = command.plan().poolType().name();
+            int size = poolSizes.findById(new ResourcePoolEntity.Key(
+                            command.store().storeId(), poolType))
+                    .map(ResourcePoolEntity::size).orElse(0);
+            int peak = 0;
+            int start = command.window().start().getHour();
+            for (int hour = start; hour < start + command.durationHours(); hour++) {
+                peak = Math.max(peak, poolHours.findById(new PoolHourEntity.Key(
+                                command.store().storeId(), command.windowId().date(), poolType, hour))
+                        .map(PoolHourEntity::committed).orElse(0));
+            }
+            surgeTier = peak >= size ? 2 : SurgeSchedule.tierIndex(peak, size);
+        }
+        Integer menuPriceCents = command.serviceType() == V2ServiceType.AUTO_CARE
+                ? v2Policy.autoCareMenu().priceCents(command.serviceCode()).orElseThrow()
+                : null;
+        return v2Policy.feeSchedule().quote(command.serviceType(), command.tier(), surgeTier,
+                menuPriceCents);
     }
 
     // ------------------------------------------------------------------

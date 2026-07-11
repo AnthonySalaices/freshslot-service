@@ -1,5 +1,6 @@
 package dev.freshslot.service.persistence.v2;
 
+import dev.freshslot.service.cache.V2Caches;
 import dev.freshslot.service.domain.store.HolidayOverride;
 import dev.freshslot.service.domain.store.Store;
 import dev.freshslot.service.domain.store.StoreCatalogV2;
@@ -20,25 +21,32 @@ import java.util.stream.Collectors;
 
 /**
  * Store catalog backed by the seeded {@code stores} tables. The catalog is
- * small and static per run (seed + config only, no runtime writes), so it is
- * memoized on first use, after the startup seeder has run — the same pattern
- * as {@link dev.freshslot.service.persistence.DatabaseBlackoutCalendar};
- * concurrent first loads race harmlessly. (The L2 read cache of PRD 16
- * replaces this memoization with TTL'd instances in a later work package.)
+ * small and static per run (seed + config only, no runtime writes); PRD 16
+ * puts it behind the L2 {@code v2-store-catalog} / {@code v2-store-resolve}
+ * caches (R-16a/R-16b, TTL 300 s): the whole ordered list is one entry, and
+ * every (zip, serviceType) resolution — hit or OUT_OF_AREA — is one entry.
+ * Since store records depend on neither the clock nor the sky, a cached
+ * entry is identical for every request; the eviction hook for config changes
+ * lives on {@code V2CacheInvalidator} (seed reload happens only at startup,
+ * before any entry exists).
  */
 @Component
 public class DatabaseStoreCatalog implements StoreCatalogV2 {
 
+    /** The resolve cache's OUT_OF_AREA marker — Caffeine cannot store nulls. */
+    private static final String NO_STORE = "";
+
     private final StoreRepository stores;
     private final StoreHoursRepository hours;
     private final StoreHolidayOverrideRepository overrides;
-    private volatile List<Store> cache;
+    private final V2Caches caches;
 
     public DatabaseStoreCatalog(StoreRepository stores, StoreHoursRepository hours,
-                                StoreHolidayOverrideRepository overrides) {
+                                StoreHolidayOverrideRepository overrides, V2Caches caches) {
         this.stores = stores;
         this.hours = hours;
         this.overrides = overrides;
+        this.caches = caches;
     }
 
     @Override
@@ -55,22 +63,32 @@ public class DatabaseStoreCatalog implements StoreCatalogV2 {
 
     @Override
     public Optional<Store> resolve(String zip, V2ServiceType serviceType) {
+        String key = V2Caches.resolveKey(zip, serviceType);
+        String cached = caches.resolve().getIfPresent(key);
+        if (cached != null) {
+            return NO_STORE.equals(cached) ? Optional.empty() : byId(cached);
+        }
         // loaded() is ordered by numeric id, so findFirst IS the R-6c tiebreak.
-        return loaded().stream()
+        Optional<Store> resolved = loaded().stream()
                 .filter(store -> store.serves(zip) && store.offers(serviceType))
                 .findFirst();
+        if (!loaded().isEmpty()) { // never pin a verdict from a not-yet-seeded catalog
+            caches.resolve().put(key, resolved.map(Store::storeId).orElse(NO_STORE));
+        }
+        return resolved;
     }
 
+    @SuppressWarnings("unchecked")
     private List<Store> loaded() {
-        List<Store> catalog = cache;
+        List<Store> catalog = (List<Store>) caches.catalog().getIfPresent(V2Caches.CATALOG_ALL);
         if (catalog == null) {
             catalog = load();
             // The web server answers before the startup runners finish, so a
             // very early request can observe a not-yet-seeded catalog. Serve
-            // it the empty view but never memoize it — the next request
+            // it the empty view but never cache it — the next request
             // reloads; only a non-empty catalog is stable enough to pin.
             if (!catalog.isEmpty()) {
-                cache = catalog;
+                caches.catalog().put(V2Caches.CATALOG_ALL, catalog);
             }
         }
         return catalog;

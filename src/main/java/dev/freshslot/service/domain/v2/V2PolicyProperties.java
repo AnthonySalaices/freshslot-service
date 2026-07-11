@@ -22,10 +22,14 @@ public record V2PolicyProperties(
         List<HolidayOverrideSeed> holidayOverrides,
         List<AutoCareServiceSeed> autoCareMenu,
         List<Integer> surgeStepsCents,
+        Map<String, Integer> fees,
         Integer holdTtlSeconds,
         Integer promotionTtlSeconds,
         Integer idempotencyTtlSeconds,
-        Integer waitlistDepth) {
+        Integer waitlistDepth,
+        Integer snapshotMutationThreshold,
+        Integer snapshotRetention,
+        CacheSeed cache) {
 
     public V2PolicyProperties {
         stores = stores == null ? List.of() : List.copyOf(stores);
@@ -33,12 +37,16 @@ public record V2PolicyProperties(
         holidayOverrides = holidayOverrides == null ? List.of() : List.copyOf(holidayOverrides);
         autoCareMenu = autoCareMenu == null ? List.of() : List.copyOf(autoCareMenu);
         surgeStepsCents = surgeStepsCents == null ? List.of() : List.copyOf(surgeStepsCents);
-        // PRD 12/13 normative defaults: an environment that configures nothing
-        // still ships the contract numbers (TECH-SPEC §13).
+        fees = fees == null ? Map.of() : Map.copyOf(fees);
+        // PRD 12/13/15/16 normative defaults: an environment that configures
+        // nothing still ships the contract numbers (TECH-SPEC §13).
         holdTtlSeconds = holdTtlSeconds == null ? 600 : holdTtlSeconds;
         promotionTtlSeconds = promotionTtlSeconds == null ? 900 : promotionTtlSeconds;
         idempotencyTtlSeconds = idempotencyTtlSeconds == null ? 86400 : idempotencyTtlSeconds;
         waitlistDepth = waitlistDepth == null ? 10 : waitlistDepth;
+        snapshotMutationThreshold = snapshotMutationThreshold == null ? 25 : snapshotMutationThreshold;
+        snapshotRetention = snapshotRetention == null ? 20 : snapshotRetention;
+        cache = cache == null ? new CacheSeed(null, null, null) : cache;
     }
 
     /** One R-6f catalog row. Capabilities are the FULL set, v1 pair included. */
@@ -75,5 +83,21 @@ public record V2PolicyProperties(
             String code,
             int durationHours,
             int priceCents) {
+    }
+
+    /**
+     * The PRD 16 cache numbers (R-16b + the 10 000-entry bound), normative
+     * defaults applied here so an unconfigured environment ships the contract.
+     */
+    public record CacheSeed(
+            Integer availabilityTtlSeconds,
+            Integer catalogTtlSeconds,
+            Integer maxEntries) {
+
+        public CacheSeed {
+            availabilityTtlSeconds = availabilityTtlSeconds == null ? 30 : availabilityTtlSeconds;
+            catalogTtlSeconds = catalogTtlSeconds == null ? 300 : catalogTtlSeconds;
+            maxEntries = maxEntries == null ? 10000 : maxEntries;
+        }
     }
 }

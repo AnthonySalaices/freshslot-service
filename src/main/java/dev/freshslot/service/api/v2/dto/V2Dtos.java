@@ -8,6 +8,8 @@ import dev.freshslot.service.domain.store.HolidayOverride;
 import dev.freshslot.service.domain.store.Store;
 import dev.freshslot.service.domain.store.StoreHours;
 import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.domain.v2.FeeQuote;
+import dev.freshslot.service.persistence.v2.CapacitySnapshotEntity;
 import dev.freshslot.service.persistence.v2.HoldEntity;
 import dev.freshslot.service.persistence.v2.V2ReservationEntity;
 import dev.freshslot.service.persistence.v2.WaitlistEntryEntity;
@@ -25,8 +27,8 @@ import java.util.Map;
 /**
  * The v2 wire contract (TECH-SPEC §2.3–2.4). Like the v1 DTOs, every
  * timestamp/time is rendered as a string here so serialization can never
- * drift with a Jackson upgrade or mapper setting. Fee blocks, weather flags
- * and the cache-status header are later work packages — all additive.
+ * drift with a Jackson upgrade or mapper setting — fees included: DR-12 pins
+ * them as exactly-two-decimal strings rendered from integer cents.
  */
 public final class V2Dtos {
 
@@ -108,9 +110,29 @@ public final class V2Dtos {
     }
 
     /**
+     * The R-14c fees block: exact two-decimal strings from integer cents
+     * (DR-12), quoted per tier in availability and frozen on reservations and
+     * holds (R-14d). PICKUP's $0.00 still renders the full block — absence of
+     * fee is a number, not a missing field.
+     */
+    public record FeesView(String baseFee, String surgeFee, String totalFee, String currency) {
+
+        public static FeesView from(FeeQuote quote) {
+            return of(quote.baseFeeCents(), quote.surgeFeeCents(), quote.totalFeeCents());
+        }
+
+        public static FeesView of(int baseCents, int surgeCents, int totalCents) {
+            return new FeesView(FeeQuote.render(baseCents), FeeQuote.render(surgeCents),
+                    FeeQuote.render(totalCents), "USD");
+        }
+    }
+
+    /**
      * One listed window. {@code serviceCode} appears only on serviceCode-
      * filtered AUTO_CARE listings; {@code limitingFactor} is always NONE on a
-     * listed window (remaining &gt; 0 is a listing precondition, R-7d).
+     * listed window (remaining &gt; 0 is a listing precondition, R-7d);
+     * {@code fees} is omitted only on unfiltered AUTO_CARE listings (DR-4 —
+     * a per-hour capacity view is not a priceable offer).
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WindowView(
@@ -123,7 +145,8 @@ public final class V2Dtos {
             int remaining,
             String limitingFactor,
             String cutoffAt,
-            String serviceCode) {
+            String serviceCode,
+            FeesView fees) {
     }
 
     /** Weather fields appear on DRONE_DELIVERY responses only (DR-10); null elsewhere. */
@@ -169,7 +192,8 @@ public final class V2Dtos {
                     offered.remaining(),
                     "NONE",
                     offered.cutoffAt().toString(),
-                    offered.serviceCode());
+                    offered.serviceCode(),
+                    offered.fees() == null ? null : FeesView.from(offered.fees()));
         }
     }
 
@@ -204,7 +228,9 @@ public final class V2Dtos {
     /**
      * The §2.6 reservation view. Per-type fields are echoed for their own
      * type and absent for every other; nothing from the R-9e never-list can
-     * appear because nothing stores it. The fee block lands with PRD 14.
+     * appear because nothing stores it. {@code fees} is the FROZEN block
+     * (R-14d): the at-commitment quote, replaced only by a successful
+     * reschedule's re-quote — never by later surge or utilization shifts.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record V2ReservationView(
@@ -229,6 +255,7 @@ public final class V2Dtos {
             Boolean idVerificationRequired,
             Boolean signatureRequired,
             String serviceCode,
+            FeesView fees,
             String createdAt,
             String updatedAt) {
 
@@ -256,6 +283,7 @@ public final class V2Dtos {
                     r.idVerificationRequired(),
                     r.signatureRequired(),
                     r.serviceCode(),
+                    FeesView.of(r.baseFeeCents(), r.surgeFeeCents(), r.totalFeeCents()),
                     r.createdAt().toString(),
                     r.updatedAt().toString());
         }
@@ -314,8 +342,8 @@ public final class V2Dtos {
     /**
      * The §2.7 hold view. Status is whatever the row says AFTER the service's
      * lazy-expiry pass, so an ACTIVE row past its expiresAt never reaches the
-     * wire. Type fields echo like the reservation view; the fee block lands
-     * with PRD 14.
+     * wire. Type fields echo like the reservation view; {@code fees} froze at
+     * hold creation (R-14d) and is what confirm copies onto the reservation.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record HoldView(
@@ -336,6 +364,7 @@ public final class V2Dtos {
             Boolean idVerificationRequired,
             Boolean signatureRequired,
             String serviceCode,
+            FeesView fees,
             String createdAt,
             String expiresAt,
             String reservationId) {
@@ -359,6 +388,7 @@ public final class V2Dtos {
                     hold.idVerificationRequired(),
                     hold.signatureRequired(),
                     hold.serviceCode(),
+                    FeesView.of(hold.baseFeeCents(), hold.surgeFeeCents(), hold.totalFeeCents()),
                     hold.createdAt().toString(),
                     hold.expiresAt().toString(),
                     hold.reservationId());
@@ -397,6 +427,25 @@ public final class V2Dtos {
                     view.position(),
                     entry.holdId(),
                     entry.joinedAt().toString());
+        }
+    }
+
+    /** One §2.9 snapshot listing row — metadata only; the document itself is fetched by id. */
+    public record SnapshotMetaView(String snapshotId, int seq, String takenAt, String trigger) {
+
+        static SnapshotMetaView from(CapacitySnapshotEntity snapshot) {
+            return new SnapshotMetaView(snapshot.snapshotId(), snapshot.seq(),
+                    snapshot.takenAt().toString(), snapshot.triggerKind());
+        }
+    }
+
+    /** The §2.9 day listing: surviving snapshots only, seq ascending (R-15c/R-15d). */
+    public record SnapshotListResponse(String storeId, String date, List<SnapshotMetaView> snapshots) {
+
+        public static SnapshotListResponse from(String storeId, String date,
+                                                List<CapacitySnapshotEntity> snapshots) {
+            return new SnapshotListResponse(storeId, date,
+                    snapshots.stream().map(SnapshotMetaView::from).toList());
         }
     }
 

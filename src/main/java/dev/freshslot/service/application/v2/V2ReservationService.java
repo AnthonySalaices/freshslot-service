@@ -10,8 +10,14 @@ import dev.freshslot.service.domain.store.StoreCatalogV2;
 import dev.freshslot.service.domain.store.V2ServiceType;
 import dev.freshslot.service.domain.store.WindowGrid;
 import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.domain.v2.FeeQuote;
+import dev.freshslot.service.domain.v2.SurgeSchedule;
 import dev.freshslot.service.domain.v2.V2Policy;
 import dev.freshslot.service.persistence.v2.HoldEntity;
+import dev.freshslot.service.persistence.v2.PoolHourEntity;
+import dev.freshslot.service.persistence.v2.PoolHourRepository;
+import dev.freshslot.service.persistence.v2.ResourcePoolEntity;
+import dev.freshslot.service.persistence.v2.ResourcePoolRepository;
 import dev.freshslot.service.persistence.v2.V2ReservationEntity;
 import dev.freshslot.service.persistence.v2.V2ReservationRepository;
 import org.springframework.stereotype.Service;
@@ -52,6 +58,8 @@ public class V2ReservationService {
     private final HoldSweeper sweeper;
     private final WaitlistService waitlist;
     private final MutationTracker mutations;
+    private final PoolHourRepository poolHours;
+    private final ResourcePoolRepository poolSizes;
     private final TransactionTemplate bookingTx;
 
     public V2ReservationService(BookingGate gate, PoolLedger poolLedger, WindowLedger windowLedger,
@@ -59,6 +67,7 @@ public class V2ReservationService {
                                 V2ReservationRepository reservations, StoreCatalogV2 catalog,
                                 WindowGrid grid, BookingPolicy bookingPolicy, V2Policy v2Policy,
                                 HoldSweeper sweeper, WaitlistService waitlist, MutationTracker mutations,
+                                PoolHourRepository poolHours, ResourcePoolRepository poolSizes,
                                 PlatformTransactionManager transactionManager) {
         this.gate = gate;
         this.poolLedger = poolLedger;
@@ -72,6 +81,8 @@ public class V2ReservationService {
         this.sweeper = sweeper;
         this.waitlist = waitlist;
         this.mutations = mutations;
+        this.poolHours = poolHours;
+        this.poolSizes = poolSizes;
         this.bookingTx = new TransactionTemplate(transactionManager);
     }
 
@@ -87,9 +98,13 @@ public class V2ReservationService {
 
         String reservationId = "res2-" + UUID.randomUUID();
         return bookingTx.execute(status -> {
+            // R-14d: the fee freezes at booking, quoted from the same
+            // pre-consume counters an availability read at this instant sees.
+            FeeQuote fees = quoteFor(command);
             gate.consume(command, RxLimitLedger.RESERVATION, reservationId);
-            V2ReservationEntity saved = reservations.save(newEntity(reservationId, command, now));
-            mutations.count(command.store().storeId(), command.windowId().date());
+            V2ReservationEntity saved = reservations.save(newEntity(reservationId, command, fees, now));
+            mutations.count(command.store().storeId(), command.windowId().date(),
+                    command.serviceType());
             return saved;
         });
     }
@@ -173,6 +188,13 @@ public class V2ReservationService {
             BookingCommand target = gate.validate(draftFor(reservation, rawNewWindowId),
                     BookingGate.Mode.RESCHEDULE, reservation.serviceType(), now);
 
+            // R-14d: a SUCCESSFUL reschedule re-quotes at the reschedule
+            // instant with the stored tier (R-14f) — quoted here against the
+            // pre-move counters, applied after the move below; any later
+            // throw rolls back the fee along with everything else, so a
+            // failed move preserves the original frozen block (AC-14.5).
+            FeeQuote requote = quoteFor(target);
+
             if (reservation.serviceType().isV1Pair()) {
                 // No pools, no waitlists: the two slot-ledger rows, id-ordered.
                 moveWindowUnits(reservation, target);
@@ -197,11 +219,13 @@ public class V2ReservationService {
             LocalDate sourceDate = reservation.date();
             reservation.moveTo(target.windowIdValue(), target.store().storeId(),
                     target.windowId().date(), now);
+            reservation.freezeFees(requote.baseFeeCents(), requote.surgeFeeCents(),
+                    requote.totalFeeCents());
             // Once per affected (store, date) — two counts only when the
             // scopes differ (§8.3).
-            mutations.count(reservation.storeId(), reservation.date());
+            mutations.count(reservation.storeId(), reservation.date(), reservation.serviceType());
             if (!sourceStoreId.equals(reservation.storeId()) || !sourceDate.equals(reservation.date())) {
-                mutations.count(sourceStoreId, sourceDate);
+                mutations.count(sourceStoreId, sourceDate, reservation.serviceType());
             }
             return reservation;
         });
@@ -237,7 +261,7 @@ public class V2ReservationService {
                         reservation.isControlledRx() ? reservation.customerId() : null,
                         reservation.isControlledRx() ? reservationId : null), null, now);
             }
-            mutations.count(reservation.storeId(), reservation.date());
+            mutations.count(reservation.storeId(), reservation.date(), reservation.serviceType());
             return null;
         });
     }
@@ -301,7 +325,7 @@ public class V2ReservationService {
     }
 
     private static V2ReservationEntity newEntity(String reservationId, BookingCommand command,
-                                                 Instant now) {
+                                                 FeeQuote fees, Instant now) {
         V2ReservationEntity entity = new V2ReservationEntity(reservationId,
                 command.windowIdValue(), command.store().storeId(), command.windowId().date(),
                 command.serviceType(), command.customerId(), command.tier(), now);
@@ -314,6 +338,39 @@ public class V2ReservationService {
             default -> {
             }
         }
+        entity.freezeFees(fees.baseFeeCents(), fees.surgeFeeCents(), fees.totalFeeCents());
         return entity;
+    }
+
+    /**
+     * The R-14a/R-14b quote for one validated command at this instant.
+     * ON_DEMAND reads the courier pool's peak utilization over the window's
+     * own covered hours (DR-9) BEFORE this operation consumes — the same
+     * numbers the customer's availability read quoted. A pool already at its
+     * bound clamps to the top tier; that quote is unreachable on a success
+     * (G3 answers POOL_EXHAUSTED first) and exists only so pricing can never
+     * be the thing that throws (R-14e).
+     */
+    private FeeQuote quoteFor(BookingCommand command) {
+        int surgeTier = 0;
+        if (command.serviceType() == V2ServiceType.ON_DEMAND) {
+            String poolType = command.plan().poolType().name();
+            int size = poolSizes.findById(new ResourcePoolEntity.Key(
+                            command.store().storeId(), poolType))
+                    .map(ResourcePoolEntity::size).orElse(0);
+            int peak = 0;
+            int start = command.window().start().getHour();
+            for (int hour = start; hour < start + command.durationHours(); hour++) {
+                peak = Math.max(peak, poolHours.findById(new PoolHourEntity.Key(
+                                command.store().storeId(), command.windowId().date(), poolType, hour))
+                        .map(PoolHourEntity::committed).orElse(0));
+            }
+            surgeTier = peak >= size ? 2 : SurgeSchedule.tierIndex(peak, size);
+        }
+        Integer menuPriceCents = command.serviceType() == V2ServiceType.AUTO_CARE
+                ? v2Policy.autoCareMenu().priceCents(command.serviceCode()).orElseThrow()
+                : null;
+        return v2Policy.feeSchedule().quote(command.serviceType(), command.tier(), surgeTier,
+                menuPriceCents);
     }
 }

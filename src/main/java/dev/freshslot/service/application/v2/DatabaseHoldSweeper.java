@@ -112,7 +112,9 @@ public class DatabaseHoldSweeper implements HoldSweeper {
                 return; // another sweep won the transition; it released
             }
             releaseCommitments(hold, now);
-            mutations.count(hold.storeId(), hold.date()); // first-observed expiry (R-15b)
+            // First-observed expiry (R-15b); the type names the availability
+            // keys the post-commit eviction clears (R-16d).
+            mutations.count(hold.storeId(), hold.date(), hold.serviceType());
         });
     }
 

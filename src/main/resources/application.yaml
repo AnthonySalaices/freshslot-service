@@ -114,6 +114,25 @@ freshslot:
     # R-10e surge steps in cents by tier index (0 / 1 / 2); the tier math is
     # integer cross-multiplication, the dollars bind with PRD 14.
     surge-steps-cents: [0, 200, 500]
+    # The R-14a fee schedule in integer cents (base per type; AUTO_CARE prices
+    # from the service menu above). Overrides change amounts only — the
+    # PREMIUM waive/discount semantics are per-type constants of PRD 14.
+    fees:
+      DELIVERY: 499
+      PICKUP: 0
+      DRONE_DELIVERY: 999
+      RX_DELIVERY: 299
+      ON_DEMAND: 799
+    # PRD 15 snapshot numbers: the G15 every-N counter and the per-(store,
+    # date) retention window (seq keeps climbing; eviction never renumbers).
+    snapshot-mutation-threshold: 25
+    snapshot-retention: 20
+    # PRD 16 cache numbers (R-16b): TTLs on the SYSTEM clock, total entry
+    # bound 10 000 (availability 8 000 + catalog 100 + resolve 1 900).
+    cache:
+      availability-ttl-seconds: 30
+      catalog-ttl-seconds: 300
+      max-entries: 10000
     # PRD 12/13 lifecycle numbers (TECH-SPEC §13). TTLs are instants computed
     # from the injected request clock; the waitlist depth is the G9 guard bound.
     hold-ttl-seconds: 600

@@ -200,6 +200,18 @@ public class V2ReservationEntity {
         return serviceCode;
     }
 
+    public int baseFeeCents() {
+        return baseFeeCents;
+    }
+
+    public int surgeFeeCents() {
+        return surgeFeeCents;
+    }
+
+    public int totalFeeCents() {
+        return totalFeeCents;
+    }
+
     public Instant createdAt() {
         return createdAt;
     }

@@ -148,4 +148,8 @@ public class DomainException extends RuntimeException {
     public static DomainException waitlistNotFound(String waitlistId) {
         return new DomainException(ErrorCode.WAITLIST_NOT_FOUND, "No such waitlist entry: " + waitlistId);
     }
+
+    public static DomainException snapshotNotFound(String snapshotId) {
+        return new DomainException(ErrorCode.SNAPSHOT_NOT_FOUND, "No such snapshot: " + snapshotId);
+    }
 }

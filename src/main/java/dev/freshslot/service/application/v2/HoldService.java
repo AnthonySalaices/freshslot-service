@@ -6,9 +6,15 @@ import dev.freshslot.service.domain.DomainException;
 import dev.freshslot.service.domain.SlotId;
 import dev.freshslot.service.domain.store.V2ServiceType;
 import dev.freshslot.service.domain.store.WindowGrid;
+import dev.freshslot.service.domain.v2.FeeQuote;
+import dev.freshslot.service.domain.v2.SurgeSchedule;
 import dev.freshslot.service.domain.v2.V2Policy;
 import dev.freshslot.service.persistence.v2.HoldEntity;
 import dev.freshslot.service.persistence.v2.HoldRepository;
+import dev.freshslot.service.persistence.v2.PoolHourEntity;
+import dev.freshslot.service.persistence.v2.PoolHourRepository;
+import dev.freshslot.service.persistence.v2.ResourcePoolEntity;
+import dev.freshslot.service.persistence.v2.ResourcePoolRepository;
 import dev.freshslot.service.persistence.v2.V2ReservationEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -45,6 +51,8 @@ public class HoldService {
     private final WindowGrid grid;
     private final V2Policy v2Policy;
     private final MutationTracker mutations;
+    private final PoolHourRepository poolHours;
+    private final ResourcePoolRepository poolSizes;
     private final TransactionTemplate bookingTx;
 
     public HoldService(BookingGate gate, V2ReservationService reservations, HoldRepository holds,
@@ -52,7 +60,9 @@ public class HoldService {
                        PoolLedger poolLedger, WindowLedger windowLedger,
                        CapacityLedger capacityLedger, BookingPolicy bookingPolicy,
                        WindowGrid grid, V2Policy v2Policy,
-                       MutationTracker mutations, PlatformTransactionManager transactionManager) {
+                       MutationTracker mutations, PoolHourRepository poolHours,
+                       ResourcePoolRepository poolSizes,
+                       PlatformTransactionManager transactionManager) {
         this.gate = gate;
         this.reservations = reservations;
         this.holds = holds;
@@ -66,6 +76,8 @@ public class HoldService {
         this.grid = grid;
         this.v2Policy = v2Policy;
         this.mutations = mutations;
+        this.poolHours = poolHours;
+        this.poolSizes = poolSizes;
         this.bookingTx = new TransactionTemplate(transactionManager);
     }
 
@@ -82,9 +94,13 @@ public class HoldService {
 
         String holdId = "hold-" + UUID.randomUUID();
         return bookingTx.execute(status -> {
+            // R-14d: the earlier-of-hold-or-booking freeze point is HERE for
+            // the hold path — quoted pre-consume, confirm only copies (R-12b).
+            FeeQuote fees = quoteFor(command);
             gate.consume(command, RxLimitLedger.HOLD, holdId);
-            HoldEntity saved = holds.save(newEntity(holdId, command, now));
-            mutations.count(command.store().storeId(), command.windowId().date());
+            HoldEntity saved = holds.save(newEntity(holdId, command, fees, now));
+            mutations.count(command.store().storeId(), command.windowId().date(),
+                    command.serviceType());
             return saved;
         });
     }
@@ -147,7 +163,7 @@ public class HoldService {
                 rxLimit.transfer(active.customerId(), holdId,
                         RxLimitLedger.RESERVATION, reservationId);
             }
-            mutations.count(active.storeId(), active.date());
+            mutations.count(active.storeId(), active.date(), active.serviceType());
             return reservation;
         });
     }
@@ -171,7 +187,7 @@ public class HoldService {
                 // This DELETE won the ACTIVE exit: release through the queue
                 // (or straight back on sale for the v1 pair), count once.
                 sweeper.releaseCommitments(hold, now);
-                mutations.count(hold.storeId(), hold.date());
+                mutations.count(hold.storeId(), hold.date(), hold.serviceType());
             } else {
                 // Already EXPIRED (released by its sweep) → record the
                 // customer's delete; CONFIRMED/CANCELLED → plain no-op 204.
@@ -194,7 +210,7 @@ public class HoldService {
         }
     }
 
-    private HoldEntity newEntity(String holdId, BookingCommand command, Instant now) {
+    private HoldEntity newEntity(String holdId, BookingCommand command, FeeQuote fees, Instant now) {
         HoldEntity hold = new HoldEntity(holdId, HoldEntity.Kind.CART, command.windowIdValue(),
                 command.store().storeId(), command.windowId().date(), command.serviceType(),
                 command.customerId(), command.tier(),
@@ -208,9 +224,39 @@ public class HoldService {
             default -> {
             }
         }
-        // R-14d: the quote freezes at hold creation — the zero schedule for
-        // now; PRD 14 swaps the schedule in without touching this mechanism.
-        hold.freezeFees(0, 0, 0);
+        // R-14d: the quote freezes at hold creation; a hold created at surge
+        // $0.00 confirms at surge $0.00 whatever the pool does later (AC-14.4).
+        hold.freezeFees(fees.baseFeeCents(), fees.surgeFeeCents(), fees.totalFeeCents());
         return hold;
+    }
+
+    /**
+     * The R-14a/R-14b quote at the hold's commitment instant — pre-consume
+     * counters, matching what availability quoted the customer. ON_DEMAND
+     * reads the courier pool's peak over the window's own covered hours
+     * (DR-9); a pool at its bound clamps to the top tier, unreachable on a
+     * success (G3 rejects first) — pricing never throws (R-14e).
+     */
+    private FeeQuote quoteFor(BookingCommand command) {
+        int surgeTier = 0;
+        if (command.serviceType() == V2ServiceType.ON_DEMAND) {
+            String poolType = command.plan().poolType().name();
+            int size = poolSizes.findById(new ResourcePoolEntity.Key(
+                            command.store().storeId(), poolType))
+                    .map(ResourcePoolEntity::size).orElse(0);
+            int peak = 0;
+            int start = command.window().start().getHour();
+            for (int hour = start; hour < start + command.durationHours(); hour++) {
+                peak = Math.max(peak, poolHours.findById(new PoolHourEntity.Key(
+                                command.store().storeId(), command.windowId().date(), poolType, hour))
+                        .map(PoolHourEntity::committed).orElse(0));
+            }
+            surgeTier = peak >= size ? 2 : SurgeSchedule.tierIndex(peak, size);
+        }
+        Integer menuPriceCents = command.serviceType() == V2ServiceType.AUTO_CARE
+                ? v2Policy.autoCareMenu().priceCents(command.serviceCode()).orElseThrow()
+                : null;
+        return v2Policy.feeSchedule().quote(command.serviceType(), command.tier(), surgeTier,
+                menuPriceCents);
     }
 }

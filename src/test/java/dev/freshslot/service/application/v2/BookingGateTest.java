@@ -78,7 +78,7 @@ class BookingGateTest {
             catalogOf(),
             new WindowGrid(policy),
             policy,
-            new V2Policy(new V2PolicyProperties(null, null, null, null, null, null, null, null, null)),
+            new V2Policy(new V2PolicyProperties(null, null, null, null, null, null, null, null, null, null, null, null, null)),
             BLACKOUT::equals,
             new RequestWeather(storeId -> sky, new StandardEnvironment()),
             null, null, null, // pool/window/capacity ledgers: consume-side only
