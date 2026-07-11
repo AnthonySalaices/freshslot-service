@@ -9,6 +9,36 @@ service exists to make its full regression tier pass, and does. It is the
 suite-driven-development half of the pattern: the tests came first, the app
 was built to them.
 
+## FreshSlot 2.0 — the large-retailer platform
+
+The service has since grown, PRD-first, into a realistic retail scheduling
+platform: **six service types** (grocery DELIVERY/PICKUP — the frozen v1 pair —
+plus `DRONE_DELIVERY`, `RX_DELIVERY`, `ON_DEMAND`, `AUTO_CARE`), a **6-store
+seeded catalog** (hours, holiday overrides, capabilities, served ZIPs),
+**resource-pool-derived capacity** (drones, couriers, pharmacists, service
+bays — with turnaround-hour commitments), drone flight rules (payload, haversine
+range with contractual rounding, twilight/curfew, injectable weather with an
+`X-Test-Weather` override), prescription compliance (controlled-substance
+limits, privacy-scrubbed documents), on-demand dispatch windows with surge
+fees, multi-hour automotive appointments, **cart holds** (600 s TTL) with
+**idempotency keys**, FIFO **waitlists** with cascading promotion, a fee engine
+with tier waivers and freeze-at-booking, **capacity snapshot documents**
+(exactly-once 25-mutation trigger, retention 20), and a bounded **Caffeine L2
+read cache** with a full eviction map and `X-Cache-Status` observability.
+
+Everything is documented the way it was built: PRDs 06–16 in
+[`docs/prd/`](docs/prd/), the technical design in
+[`docs/architecture/`](docs/architecture/) (TECH-SPEC with 16 named atomic
+concurrency guards and a canonical lock order, verified SEED-DATA, the WP1–WP4
+execution plan), and the team charter in [`docs/team/BRIEF.md`](docs/team/BRIEF.md).
+The v1 surface stayed byte-frozen throughout — the original 80 gating tests
+never went red.
+
+The suite side grew an `extended` tier on the test repo's `extended-suite`
+branch: 13 new decision tables / 254 total rows, lifecycle and timing tests,
+and 3 new jqwik invariants — **287/287 green** against a fresh database
+(`scripts/gate.sh all`).
+
 ## Quickstart
 
 Requires JDK 21+ and Maven 3.9+.
