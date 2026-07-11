@@ -2,9 +2,12 @@
 
 The real FreshSlot application: a Java 21 / Spring Boot implementation of the
 grocery slot-scheduling API whose behavioral contract is owned by the black-box
-gating suite in the sibling [`freshslot`](../freshslot) repo. That suite is the
-specification — this service exists to make its full regression tier pass, and
-does.
+gating suite in the sibling
+[`freshslot`](https://github.com/AnthonySalaices/freshslot) repo (checked out
+next to this one as `../freshslot`). That suite is the specification — this
+service exists to make its full regression tier pass, and does. It is the
+suite-driven-development half of the pattern: the tests came first, the app
+was built to them.
 
 ## Quickstart
 
