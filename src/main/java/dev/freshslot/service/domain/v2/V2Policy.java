@@ -72,6 +72,26 @@ public class V2Policy {
         return pools;
     }
 
+    /** CART hold TTL in seconds (R-12a: 600), measured on the request clock. */
+    public long holdTtlSeconds() {
+        return props.holdTtlSeconds();
+    }
+
+    /** PROMOTION hold TTL in seconds (R-13c: 900), fresh per cascade hop. */
+    public long promotionTtlSeconds() {
+        return props.promotionTtlSeconds();
+    }
+
+    /** How long a completed idempotency outcome replays (R-12e: 86 400). */
+    public long idempotencyTtlSeconds() {
+        return props.idempotencyTtlSeconds();
+    }
+
+    /** The G9 per-window waitlist depth bound (R-13b: 10). */
+    public int waitlistDepth() {
+        return props.waitlistDepth();
+    }
+
     public AutoCareMenu autoCareMenu() {
         return autoCareMenu;
     }

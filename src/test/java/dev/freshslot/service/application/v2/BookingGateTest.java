@@ -58,12 +58,27 @@ class BookingGateTest {
 
     private WeatherCondition sky = WeatherCondition.CLEAR;
     private boolean rxAllowanceHeld = false;
+    /** When true, the stubbed holder is an expired hold: sweeping frees the allowance (§4.8). */
+    private boolean holderIsExpiredHold = false;
+
+    private final HoldSweeper sweeper = new HoldSweeper() {
+        @Override
+        public void sweep(String storeId, java.time.LocalDate date) {
+        }
+
+        @Override
+        public void sweepExpiredControlledHolder(String customerId) {
+            if (holderIsExpiredHold) {
+                rxAllowanceHeld = false;
+            }
+        }
+    };
 
     private final BookingGate gate = new BookingGate(
             catalogOf(),
             new WindowGrid(policy),
             policy,
-            new V2Policy(new V2PolicyProperties(null, null, null, null, null)),
+            new V2Policy(new V2PolicyProperties(null, null, null, null, null, null, null, null, null)),
             BLACKOUT::equals,
             new RequestWeather(storeId -> sky, new StandardEnvironment()),
             null, null, null, // pool/window/capacity ledgers: consume-side only
@@ -72,7 +87,8 @@ class BookingGateTest {
                 public boolean isHeld(String customerId) {
                     return rxAllowanceHeld;
                 }
-            });
+            },
+            sweeper);
 
     private StoreCatalogV2 catalogOf() {
         return new StoreCatalogV2() {
@@ -289,5 +305,70 @@ class BookingGateTest {
         assertEquals(ErrorCode.HORIZON_EXCEEDED, bookFails(new BookingCommand.Draft(
                 "w2-0460-20260714-ON_DEMAND-1000", "cust-1", "STANDARD",
                 null, null, null, null, null, null, null, null)));
+    }
+
+    // --- Stage 9 is sweep-aware (§4.8): an expired hold's allowance frees ---
+
+    @Test
+    void expiredControlledHolderIsSweptAndTheClaimRetriesOnce() {
+        rxAllowanceHeld = true;
+        holderIsExpiredHold = true;
+        // The pre-check finds the allowance held, sweeps the lapsed hold, and
+        // the single retry books; a live holder (previous test) still 409s.
+        gate.validate(rxDraft("w2-0460-20260715-RX_DELIVERY-1400", true),
+                BookingGate.Mode.BOOK, null, NOW);
+    }
+
+    // --- WAITLIST_JOIN mode (R-13a, §6): stages 1–8 only, v1 pair excluded ---
+
+    @Test
+    void waitlistJoinRejectsTheV1PairAsAShapeError() {
+        assertEquals(ErrorCode.VALIDATION_ERROR,
+                assertThrows(DomainException.class, () -> gate.validate(new BookingCommand.Draft(
+                        "w2-0460-20260715-DELIVERY-1000", "cust-1", "STANDARD",
+                        null, null, null, null, null, null, null, null),
+                        BookingGate.Mode.WAITLIST_JOIN, null, NOW)).code());
+    }
+
+    @Test
+    void waitlistJoinSkipsRxComplianceEntirely() {
+        // Controlled, 3 days out, allowance held: stage 9 would answer twice
+        // over on a BOOK — a join runs stages 1–8 only (§2.8) and passes.
+        rxAllowanceHeld = true;
+        gate.validate(rxDraft("w2-0460-20260716-RX_DELIVERY-1400", true),
+                BookingGate.Mode.WAITLIST_JOIN, null, NOW);
+    }
+
+    @Test
+    void waitlistJoinCutoffIsExclusiveAtTheBoundary() {
+        // RX cutoff = start − 4 h: the 16:00 Chicago window (21:00Z) cuts off
+        // at 17:00Z. A booking at exactly the cutoff instant still books
+        // (R-2b inclusive); a join at that same instant is already too late.
+        Instant atCutoff = Instant.parse("2026-07-13T17:00:00Z");
+        BookingCommand.Draft draft = rxDraft("w2-0460-20260713-RX_DELIVERY-1600", null);
+        gate.validate(draft, BookingGate.Mode.BOOK, null, atCutoff);
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                assertThrows(DomainException.class, () -> gate.validate(draft,
+                        BookingGate.Mode.WAITLIST_JOIN, null, atCutoff)).code());
+    }
+
+    // --- PROMOTE mode (§6): only the cutoff stage is skipped ---
+
+    @Test
+    void promoteModeSkipsCutoffButNothingElse() {
+        // Past the window's cutoff: BOOK rejects, PROMOTE passes (R-12b — the
+        // promotion hold is the promise the queue was waiting for).
+        Instant pastCutoff = Instant.parse("2026-07-13T18:00:00Z");
+        BookingCommand.Draft draft = rxDraft("w2-0460-20260713-RX_DELIVERY-1600", null);
+        assertEquals(ErrorCode.CUTOFF_PASSED,
+                assertThrows(DomainException.class, () -> gate.validate(draft,
+                        BookingGate.Mode.BOOK, null, pastCutoff)).code());
+        gate.validate(draft, BookingGate.Mode.PROMOTE, null, pastCutoff);
+        // …but rx-compliance re-runs at promotion time (PRD 13 edge case).
+        rxAllowanceHeld = true;
+        assertEquals(ErrorCode.RX_LIMIT,
+                assertThrows(DomainException.class, () -> gate.validate(
+                        rxDraft("w2-0460-20260713-RX_DELIVERY-1600", true),
+                        BookingGate.Mode.PROMOTE, null, pastCutoff)).code());
     }
 }

@@ -234,6 +234,21 @@ public class V2ReservationEntity {
         this.serviceCode = serviceCode;
     }
 
+    /** Provenance when created via hold confirm (R-12b); never changes semantics after (DR-13). */
+    public void attachHoldProvenance(String holdId) {
+        this.holdId = holdId;
+    }
+
+    /**
+     * The R-14d freeze: at booking these are the at-commitment quote, on a
+     * confirm they are COPIED from the hold — never recomputed (R-12b).
+     */
+    public void freezeFees(int baseFeeCents, int surgeFeeCents, int totalFeeCents) {
+        this.baseFeeCents = baseFeeCents;
+        this.surgeFeeCents = surgeFeeCents;
+        this.totalFeeCents = totalFeeCents;
+    }
+
     /** A reschedule may cross dates and stores; the type is locked for life (R-7h). */
     public void moveTo(String newWindowId, String newStoreId, LocalDate newDate, Instant at) {
         this.rescheduledFrom = this.windowId;

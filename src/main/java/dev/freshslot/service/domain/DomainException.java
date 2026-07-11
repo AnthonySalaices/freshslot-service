@@ -111,4 +111,41 @@ public class DomainException extends RuntimeException {
         return new DomainException(ErrorCode.HORIZON_EXCEEDED,
                 "ON_DEMAND windows are bookable only for the store-local today: " + windowId);
     }
+
+    public static DomainException holdNotFound(String holdId) {
+        return new DomainException(ErrorCode.HOLD_NOT_FOUND, "No such hold: " + holdId);
+    }
+
+    public static DomainException holdExpired(String holdId) {
+        return new DomainException(ErrorCode.HOLD_EXPIRED,
+                "Hold has expired and its capacity is released: " + holdId);
+    }
+
+    public static DomainException holdAlreadyConfirmed(String holdId) {
+        return new DomainException(ErrorCode.HOLD_ALREADY_CONFIRMED,
+                "Hold is already confirmed: " + holdId);
+    }
+
+    public static DomainException idempotencyConflict(String detail) {
+        return new DomainException(ErrorCode.IDEMPOTENCY_CONFLICT, detail);
+    }
+
+    public static DomainException windowNotFull(String windowId) {
+        return new DomainException(ErrorCode.WINDOW_NOT_FULL,
+                "Waitlists open only when the window is full: " + windowId);
+    }
+
+    public static DomainException waitlistFull(String windowId) {
+        return new DomainException(ErrorCode.WAITLIST_FULL,
+                "Waitlist is at its maximum depth for window: " + windowId);
+    }
+
+    public static DomainException alreadyWaitlisted(String customerId, String windowId) {
+        return new DomainException(ErrorCode.ALREADY_WAITLISTED,
+                "Customer " + customerId + " is already waitlisted for window: " + windowId);
+    }
+
+    public static DomainException waitlistNotFound(String waitlistId) {
+        return new DomainException(ErrorCode.WAITLIST_NOT_FOUND, "No such waitlist entry: " + waitlistId);
+    }
 }

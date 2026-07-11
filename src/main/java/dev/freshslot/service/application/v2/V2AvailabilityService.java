@@ -16,6 +16,8 @@ import dev.freshslot.service.domain.store.WindowGrid;
 import dev.freshslot.service.domain.store.WindowId;
 import dev.freshslot.service.domain.v2.V2Policy;
 import dev.freshslot.service.persistence.SlotCapacityRepository;
+import dev.freshslot.service.persistence.v2.HoldEntity;
+import dev.freshslot.service.persistence.v2.HoldRepository;
 import dev.freshslot.service.persistence.v2.PoolHourRepository;
 import dev.freshslot.service.persistence.v2.ResourcePoolEntity;
 import dev.freshslot.service.persistence.v2.ResourcePoolRepository;
@@ -65,12 +67,15 @@ public class V2AvailabilityService {
     private final V2WindowCapacityRepository windowCaps;
     private final RequestWeather weather;
     private final HoldSweeper sweeper;
+    private final HoldRepository holds;
+    private final WaitlistService waitlist;
 
     public V2AvailabilityService(StoreCatalogV2 catalog, WindowGrid grid, V2Policy v2Policy,
                                  BookingPolicy bookingPolicy, BlackoutCalendar blackouts,
                                  SlotCapacityRepository slotLedger, ResourcePoolRepository pools,
                                  PoolHourRepository poolHours, V2WindowCapacityRepository windowCaps,
-                                 RequestWeather weather, HoldSweeper sweeper) {
+                                 RequestWeather weather, HoldSweeper sweeper,
+                                 HoldRepository holds, WaitlistService waitlist) {
         this.catalog = catalog;
         this.grid = grid;
         this.v2Policy = v2Policy;
@@ -82,6 +87,8 @@ public class V2AvailabilityService {
         this.windowCaps = windowCaps;
         this.weather = weather;
         this.sweeper = sweeper;
+        this.holds = holds;
+        this.waitlist = waitlist;
     }
 
     public record AvailabilityResult(DayWindows day, CacheStatus cacheStatus) {
@@ -341,13 +348,17 @@ public class V2AvailabilityService {
         sweeper.sweep(store.storeId(), id.date());
 
         WindowGrid.Window window = new WindowGrid.Window(id, id.start(), id.start().plusHours(duration));
+        // booked already counts unexpired holds as one number (§5.5, post-
+        // sweep); activeHolds reports the hold share of it separately (R-12d).
+        int activeHolds = (int) holds.countByWindowIdAndStatus(
+                rawWindowId, HoldEntity.Status.ACTIVE);
         if (id.serviceType().isV1Pair()) {
             int cap = grid.bookingCapFor(id.serviceType(), id.start().getHour());
             int booked = slotLedger.findById(id.toV1SlotId(store))
                     .map(row -> row.reserved()).orElse(0);
             int remaining = Math.max(0, cap - booked);
-            return new WindowCapacityView(id, store, cap, booked, 0, remaining,
-                    remaining > 0 ? "NONE" : "CAPACITY", 0);
+            return new WindowCapacityView(id, store, cap, booked, activeHolds, remaining,
+                    remaining > 0 ? "NONE" : "CAPACITY", 0); // never waitlisted (R-13a)
         }
         Counters counters = countersFor(store, id.date(), id.serviceType(), List.of(window));
         int booked = counters.bookedFor(window);
@@ -361,8 +372,8 @@ public class V2AvailabilityService {
             limitingFactor = counters.poolSize() - counters.peakCommitted(window) <= 0
                     ? "POOL" : "CAPACITY";
         }
-        return new WindowCapacityView(id, store, booked + remaining, booked, 0, remaining,
-                limitingFactor, 0);
+        return new WindowCapacityView(id, store, booked + remaining, booked, activeHolds,
+                remaining, limitingFactor, waitlist.depthFor(rawWindowId, now));
     }
 
     /**

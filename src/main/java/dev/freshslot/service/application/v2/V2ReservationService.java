@@ -11,6 +11,7 @@ import dev.freshslot.service.domain.store.V2ServiceType;
 import dev.freshslot.service.domain.store.WindowGrid;
 import dev.freshslot.service.domain.store.WindowId;
 import dev.freshslot.service.domain.v2.V2Policy;
+import dev.freshslot.service.persistence.v2.HoldEntity;
 import dev.freshslot.service.persistence.v2.V2ReservationEntity;
 import dev.freshslot.service.persistence.v2.V2ReservationRepository;
 import org.springframework.stereotype.Service;
@@ -43,33 +44,33 @@ public class V2ReservationService {
     private final PoolLedger poolLedger;
     private final WindowLedger windowLedger;
     private final CapacityLedger capacityLedger;
-    private final RxLimitLedger rxLimit;
     private final V2ReservationRepository reservations;
     private final StoreCatalogV2 catalog;
     private final WindowGrid grid;
     private final BookingPolicy bookingPolicy;
     private final V2Policy v2Policy;
     private final HoldSweeper sweeper;
+    private final WaitlistService waitlist;
     private final MutationTracker mutations;
     private final TransactionTemplate bookingTx;
 
     public V2ReservationService(BookingGate gate, PoolLedger poolLedger, WindowLedger windowLedger,
-                                CapacityLedger capacityLedger, RxLimitLedger rxLimit,
+                                CapacityLedger capacityLedger,
                                 V2ReservationRepository reservations, StoreCatalogV2 catalog,
                                 WindowGrid grid, BookingPolicy bookingPolicy, V2Policy v2Policy,
-                                HoldSweeper sweeper, MutationTracker mutations,
+                                HoldSweeper sweeper, WaitlistService waitlist, MutationTracker mutations,
                                 PlatformTransactionManager transactionManager) {
         this.gate = gate;
         this.poolLedger = poolLedger;
         this.windowLedger = windowLedger;
         this.capacityLedger = capacityLedger;
-        this.rxLimit = rxLimit;
         this.reservations = reservations;
         this.catalog = catalog;
         this.grid = grid;
         this.bookingPolicy = bookingPolicy;
         this.v2Policy = v2Policy;
         this.sweeper = sweeper;
+        this.waitlist = waitlist;
         this.mutations = mutations;
         this.bookingTx = new TransactionTemplate(transactionManager);
     }
@@ -100,6 +101,32 @@ public class V2ReservationService {
                 .orElseThrow(() -> DomainException.reservationNotFound(reservationId));
     }
 
+    /**
+     * The confirm insert (§5.5, R-12b): copy the hold's stored fields and its
+     * FROZEN fees onto a new reservation row — no gates re-run, no counter
+     * moves ({@code booked}/{@code committed} already count the hold). Called
+     * inside the confirm transaction that just won the G12 transition.
+     */
+    public V2ReservationEntity createFromHold(HoldEntity hold, String reservationId, Instant now) {
+        V2ReservationEntity entity = new V2ReservationEntity(reservationId, hold.windowId(),
+                hold.storeId(), hold.date(), hold.serviceType(), hold.customerId(),
+                hold.customerTier(), now);
+        switch (hold.serviceType()) {
+            case DRONE_DELIVERY -> entity.attachDroneFields(
+                    hold.payloadLbs(), hold.dropoffLat(), hold.dropoffLon());
+            case RX_DELIVERY -> entity.attachRxFields(hold.rxRef(),
+                    Boolean.TRUE.equals(hold.controlled()),
+                    !Boolean.FALSE.equals(hold.idVerificationRequired()),
+                    !Boolean.FALSE.equals(hold.signatureRequired()));
+            case AUTO_CARE -> entity.attachServiceCode(hold.serviceCode());
+            default -> {
+            }
+        }
+        entity.attachHoldProvenance(hold.holdId());
+        entity.freezeFees(hold.baseFeeCents(), hold.surgeFeeCents(), hold.totalFeeCents());
+        return reservations.save(entity);
+    }
+
     public V2ReservationEntity reschedule(String reservationId, String rawNewWindowId, Instant now) {
         // Row preparation for the move, outside the transaction (the v1
         // reschedule pattern): creating rows the chain later rejects is
@@ -108,6 +135,11 @@ public class V2ReservationService {
         // the proper error and precedence.
         reservations.findById(reservationId).ifPresent(existing -> {
             sweeper.sweep(existing.storeId(), existing.date());
+            if (!existing.serviceType().isV1Pair()) {
+                // The move away may promote a waitlisted window at the source
+                // scope — its ledger rows must exist before the transaction.
+                waitlist.prepareCandidates(existing.storeId(), existing.date());
+            }
             try {
                 BookingCommand target = gate.validate(draftFor(existing, rawNewWindowId),
                         BookingGate.Mode.RESCHEDULE, existing.serviceType(), now);
@@ -141,9 +173,25 @@ public class V2ReservationService {
             BookingCommand target = gate.validate(draftFor(reservation, rawNewWindowId),
                     BookingGate.Mode.RESCHEDULE, reservation.serviceType(), now);
 
-            // §5.2: source release and target consume as ONE sorted delta pass.
-            poolLedger.applyDelta(CommitmentPlan.merged(target.plan(), planOf(reservation)));
-            moveWindowUnits(reservation, target);
+            if (reservation.serviceType().isV1Pair()) {
+                // No pools, no waitlists: the two slot-ledger rows, id-ordered.
+                moveWindowUnits(reservation, target);
+            } else {
+                // §5.2 + §9 in one pass: the source release, the target
+                // consume AND any promotion the freed source hours trigger
+                // are one merged delta map — a reschedule-away is a
+                // capacity-freeing path like any other (R-13c).
+                waitlist.releaseThroughQueue(
+                        new WaitlistService.Freed(reservation.storeId(), reservation.date(),
+                                reservation.serviceType(), reservation.windowId(),
+                                planOf(reservation),
+                                reservation.serviceType() != V2ServiceType.AUTO_CARE,
+                                null, null),
+                        new WaitlistService.Alongside(target.plan(),
+                                reservation.serviceType() != V2ServiceType.AUTO_CARE
+                                        ? target.windowIdValue() : null),
+                        now);
+            }
 
             String sourceStoreId = reservation.storeId();
             LocalDate sourceDate = reservation.date();
@@ -164,6 +212,10 @@ public class V2ReservationService {
         V2ReservationEntity reservation = reservations.findById(reservationId)
                 .orElseThrow(() -> DomainException.reservationNotFound(reservationId));
         sweeper.sweep(reservation.storeId(), reservation.date());
+        if (!reservation.serviceType().isV1Pair()) {
+            // §5.4: any rows a promotion might touch are created out here.
+            waitlist.prepareCandidates(reservation.storeId(), reservation.date());
+        }
 
         bookingTx.execute(status -> {
             // G14: rowcount 1 elects THIS caller to release; 0 means another
@@ -171,17 +223,19 @@ public class V2ReservationService {
             if (reservations.markCancelled(reservationId, now) == 0) {
                 return null;
             }
-            CommitmentPlan plan = planOf(reservation);
-            if (plan != null) {
-                poolLedger.releasePlan(plan); // G4 per hour, ascending PK
-            }
             if (reservation.serviceType().isV1Pair()) {
+                // No v1-pair waitlists (R-13a): the slot is publicly bookable
+                // again immediately, exactly as v1 promises.
                 capacityLedger.release(v1SlotIdOf(reservation)); // G2
-            } else if (reservation.serviceType() != V2ServiceType.AUTO_CARE) {
-                windowLedger.release(reservation.windowId()); // G6
-            }
-            if (reservation.isControlledRx()) {
-                rxLimit.release(reservation.customerId(), reservationId); // G8
+            } else {
+                // §9: the freed pool hours, window unit and rx allowance all
+                // route through the queue before anything reaches open sale.
+                waitlist.releaseThroughQueue(new WaitlistService.Freed(
+                        reservation.storeId(), reservation.date(), reservation.serviceType(),
+                        reservation.windowId(), planOf(reservation),
+                        reservation.serviceType() != V2ServiceType.AUTO_CARE,
+                        reservation.isControlledRx() ? reservation.customerId() : null,
+                        reservation.isControlledRx() ? reservationId : null), null, now);
             }
             mutations.count(reservation.storeId(), reservation.date());
             return null;
@@ -203,35 +257,21 @@ public class V2ReservationService {
     }
 
     /**
-     * The §5.3 order-2 pass: a reschedule's two window-cap rows, ascending by
-     * window id — release and consume interleave by PK, never by role,
-     * mirroring the pool pass. AUTO_CARE moves nothing here (no rows).
+     * The v1-pair reschedule move: the two slot-ledger rows, ascending by
+     * slot id — release and consume interleave by PK, never by role,
+     * mirroring the pool pass. The pool-gated types route through
+     * {@code WaitlistService.releaseThroughQueue} instead, where the same
+     * ordering rule covers the promotion re-consume too.
      */
     private void moveWindowUnits(V2ReservationEntity reservation, BookingCommand target) {
-        V2ServiceType type = reservation.serviceType();
-        if (type == V2ServiceType.AUTO_CARE) {
-            return;
-        }
-        if (type.isV1Pair()) {
-            String releaseId = v1SlotIdOf(reservation);
-            String consumeId = target.v1SlotId();
-            if (consumeId.compareTo(releaseId) < 0) {
-                capacityLedger.consume(SlotId.parse(consumeId).orElseThrow()); // G1
-                capacityLedger.release(releaseId);                             // G2
-            } else {
-                capacityLedger.release(releaseId);
-                capacityLedger.consume(SlotId.parse(consumeId).orElseThrow());
-            }
-            return;
-        }
-        String releaseId = reservation.windowId();
-        String consumeId = target.windowIdValue();
+        String releaseId = v1SlotIdOf(reservation);
+        String consumeId = target.v1SlotId();
         if (consumeId.compareTo(releaseId) < 0) {
-            windowLedger.consume(consumeId); // G5
-            windowLedger.release(releaseId); // G6
+            capacityLedger.consume(SlotId.parse(consumeId).orElseThrow()); // G1
+            capacityLedger.release(releaseId);                             // G2
         } else {
-            windowLedger.release(releaseId);
-            windowLedger.consume(consumeId);
+            capacityLedger.release(releaseId);
+            capacityLedger.consume(SlotId.parse(consumeId).orElseThrow());
         }
     }
 

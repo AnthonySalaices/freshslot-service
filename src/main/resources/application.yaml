@@ -114,3 +114,9 @@ freshslot:
     # R-10e surge steps in cents by tier index (0 / 1 / 2); the tier math is
     # integer cross-multiplication, the dollars bind with PRD 14.
     surge-steps-cents: [0, 200, 500]
+    # PRD 12/13 lifecycle numbers (TECH-SPEC §13). TTLs are instants computed
+    # from the injected request clock; the waitlist depth is the G9 guard bound.
+    hold-ttl-seconds: 600
+    promotion-ttl-seconds: 900
+    idempotency-ttl-seconds: 86400
+    waitlist-depth: 10

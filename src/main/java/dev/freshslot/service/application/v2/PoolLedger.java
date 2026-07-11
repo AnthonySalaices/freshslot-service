@@ -96,22 +96,25 @@ public class PoolLedger {
         for (var entry : deltas.entrySet()) {
             PoolHour poolHour = entry.getKey();
             int delta = entry.getValue();
-            if (delta == 1) {
-                if (repository.tryCommit(poolHour.storeId(), poolHour.date(),
-                        poolHour.poolType().name(), poolHour.hour()) == 0) {
-                    throw DomainException.poolExhausted(
-                            poolHour.poolType().name() + " at " + poolHour.storeId()
-                                    + " on " + poolHour.date() + " hour " + poolHour.hour());
+            // One plan moves one unit per hour, but a merged map can net more
+            // (a reschedule's target and a §9 promotion sharing an hour, say):
+            // each unit still goes through its own G3/G4 guard, and the row
+            // stays locked after the first, so the loop is one acquisition.
+            for (int unit = 0; unit < Math.abs(delta); unit++) {
+                if (delta > 0) {
+                    if (repository.tryCommit(poolHour.storeId(), poolHour.date(),
+                            poolHour.poolType().name(), poolHour.hour()) == 0) {
+                        throw DomainException.poolExhausted(
+                                poolHour.poolType().name() + " at " + poolHour.storeId()
+                                        + " on " + poolHour.date() + " hour " + poolHour.hour());
+                    }
+                } else {
+                    if (repository.release(poolHour.storeId(), poolHour.date(),
+                            poolHour.poolType().name(), poolHour.hour()) == 0) {
+                        // Guarded no-op: must not happen — a release without a commitment.
+                        log.warn("Pool release found nothing to release: {}", poolHour);
+                    }
                 }
-            } else if (delta == -1) {
-                if (repository.release(poolHour.storeId(), poolHour.date(),
-                        poolHour.poolType().name(), poolHour.hour()) == 0) {
-                    // Guarded no-op: must not happen — a release without a commitment.
-                    log.warn("Pool release found nothing to release: {}", poolHour);
-                }
-            } else {
-                // Plans move one unit per hour; a merged map can only hold ±1.
-                throw new IllegalArgumentException("Unexpected pool delta " + delta + " at " + poolHour);
             }
         }
     }

@@ -65,8 +65,16 @@ import java.util.OptionalInt;
 @Component
 public class BookingGate {
 
-    /** How the caller entered the chain; holds and waitlists add modes in later work packages. */
-    public enum Mode { BOOK, RESCHEDULE }
+    /**
+     * How the caller entered the chain (§6). BOOK covers reservations AND
+     * holds (a hold is a booking that parks in the {@code holds} table);
+     * WAITLIST_JOIN runs stages 1–8 only — fullness and the G9/G10 guards are
+     * the service's, and v1-pair types are rejected at stage 1 (R-13a);
+     * PROMOTE re-validates a stored entry, skipping only the cutoff stage
+     * (promotion fires pre-cutoff by construction) and re-running
+     * rx-compliance (PRD 13 edge).
+     */
+    public enum Mode { BOOK, RESCHEDULE, WAITLIST_JOIN, PROMOTE }
 
     /** The R-7a stages as data, in chain order — pinned by unit test so a refactor cannot swap them. */
     public enum Stage {
@@ -90,11 +98,12 @@ public class BookingGate {
     private final WindowLedger windowLedger;
     private final CapacityLedger capacityLedger;
     private final RxLimitLedger rxLimit;
+    private final HoldSweeper sweeper;
 
     public BookingGate(StoreCatalogV2 catalog, WindowGrid grid, BookingPolicy bookingPolicy,
                        V2Policy v2Policy, BlackoutCalendar blackouts, RequestWeather weather,
                        PoolLedger poolLedger, WindowLedger windowLedger,
-                       CapacityLedger capacityLedger, RxLimitLedger rxLimit) {
+                       CapacityLedger capacityLedger, RxLimitLedger rxLimit, HoldSweeper sweeper) {
         this.catalog = catalog;
         this.grid = grid;
         this.bookingPolicy = bookingPolicy;
@@ -105,24 +114,27 @@ public class BookingGate {
         this.windowLedger = windowLedger;
         this.capacityLedger = capacityLedger;
         this.rxLimit = rxLimit;
+        this.sweeper = sweeper;
     }
 
     /**
-     * Stages 1–9, no side effects. BOOK mode validates the wire request in
-     * full; RESCHEDULE mode receives the reservation's stored tier and type
-     * fields (already valid, R-8h) and adds the type lock and the controlled
-     * no-reschedule rule. {@code lockedType} is the reservation's type on a
-     * reschedule, null on a booking.
+     * Stages 1–9, no side effects. BOOK and WAITLIST_JOIN validate the wire
+     * request in full; RESCHEDULE and PROMOTE receive stored tier and type
+     * fields (already valid, R-8h) — RESCHEDULE adds the type lock and the
+     * controlled no-reschedule rule, PROMOTE skips only the cutoff stage.
+     * {@code lockedType} is the reservation's type on a reschedule, null
+     * otherwise.
      */
     public BookingCommand validate(BookingCommand.Draft draft, Mode mode,
                                    V2ServiceType lockedType, Instant now) {
+        boolean wireRequest = mode == Mode.BOOK || mode == Mode.WAITLIST_JOIN;
         // --- Stage 1: existence/validation -------------------------------
         if (draft.windowId() == null || draft.windowId().isBlank()) {
             throw DomainException.validation("Body field '"
                     + (mode == Mode.RESCHEDULE ? "newWindowId" : "windowId") + "' is required");
         }
         CustomerTier tier;
-        if (mode == Mode.BOOK) {
+        if (wireRequest) {
             if (draft.customerId() == null || draft.customerId().isBlank()) {
                 throw DomainException.validation("Body field 'customerId' is required");
             }
@@ -134,20 +146,27 @@ public class BookingGate {
                     .orElseThrow(() -> DomainException.validation(
                             "Body field 'customerTier' must be STANDARD or PREMIUM"));
         } else {
-            // Stored on the reservation; recognized by construction.
+            // Stored on the reservation/entry; recognized by construction.
             tier = CustomerTier.parse(draft.customerTier()).orElseThrow();
         }
 
         WindowId id = WindowId.parse(draft.windowId())
                 .orElseThrow(() -> DomainException.slotNotFound(draft.windowId()));
         V2ServiceType type = id.serviceType();
+        if (mode == Mode.WAITLIST_JOIN && type.isV1Pair()) {
+            // R-13a: v1 cancel-refill semantics are frozen — a queue on the v1
+            // pair would violate them, so the exclusion is a shape error.
+            throw DomainException.validation(
+                    "Waitlists exist for v2 types only; " + type + " is not waitlistable");
+        }
 
         int durationHours;
-        if (mode == Mode.BOOK) {
+        if (wireRequest) {
             durationHours = checkTypeFields(type, draft);
         } else {
-            // A same-type AUTO_CARE move keeps its stored serviceCode/duration
-            // (R-11g); on a cross-type target the lock below rejects anyway.
+            // A same-type AUTO_CARE move/promotion keeps its stored
+            // serviceCode/duration (R-11g); on a cross-type reschedule target
+            // the lock below rejects anyway.
             durationHours = type == V2ServiceType.AUTO_CARE && draft.serviceCode() != null
                     ? v2Policy.autoCareDurationHours(draft.serviceCode()).orElse(1)
                     : defaultDuration(type);
@@ -186,11 +205,21 @@ public class BookingGate {
             throw DomainException.horizonExceeded(tier, bookingPolicy.horizonDaysFor(tier));
         }
 
-        // --- Stage 6: cutoff (inclusive boundary; past dates land here too)
+        // --- Stage 6: cutoff (inclusive boundary; past dates land here too).
+        // PROMOTE skips it: promotions fire pre-cutoff by construction, and a
+        // promotion hold — like any hold — outlives the cutoff (R-12b).
+        // WAITLIST_JOIN closes one tick earlier: joins at/after the cutoff
+        // instant fail (R-13b's "only before the ordering cutoff", §2.8).
         WindowGrid.Window window = new WindowGrid.Window(
                 id, id.start(), id.start().plusHours(durationHours));
-        if (now.isAfter(grid.cutoffAt(window, store.zone()).toInstant())) {
-            throw DomainException.cutoffPassed(id.value());
+        if (mode != Mode.PROMOTE) {
+            Instant cutoff = grid.cutoffAt(window, store.zone()).toInstant();
+            boolean pastCutoff = mode == Mode.WAITLIST_JOIN
+                    ? !now.isBefore(cutoff)
+                    : now.isAfter(cutoff);
+            if (pastCutoff) {
+                throw DomainException.cutoffPassed(id.value());
+            }
         }
 
         // --- Stage 7: weather (drone, same-day in the store zone, R-8e) ----
@@ -207,10 +236,11 @@ public class BookingGate {
             DroneRules.checkRange(store.lat(), store.lon(), draft.dropoffLat(), draft.dropoffLon());
         }
 
-        // --- Stage 9: rx-compliance (the controlled trio, DR-3) -------------
+        // --- Stage 9: rx-compliance (the controlled trio, DR-3). A waitlist
+        // join runs stages 1–8 only (§6) — the trio re-runs at promotion.
         boolean controlledRx = type == V2ServiceType.RX_DELIVERY
                 && Boolean.TRUE.equals(draft.controlled());
-        if (controlledRx) {
+        if (controlledRx && mode != Mode.WAITLIST_JOIN) {
             if (id.date().isAfter(today.plusDays(
                     Math.min(bookingPolicy.horizonDaysFor(tier), CONTROLLED_HORIZON_DAYS)))) {
                 throw DomainException.controlledHorizonExceeded(CONTROLLED_HORIZON_DAYS);
@@ -219,9 +249,17 @@ public class BookingGate {
                 throw DomainException.rxRescheduleForbidden(id.value());
             }
             // Pure verdict at the chain position; the G7 claim in consume()
-            // remains the authority under races.
+            // remains the authority under races. When the holder is an
+            // expired-but-unswept hold, sweep it and re-check once (§4.8) —
+            // BOOK only: PROMOTE runs inside the freeing transaction, where
+            // opening the sweeper's own transaction is forbidden (§5.4).
             if (rxLimit.isHeld(draft.customerId())) {
-                throw DomainException.rxLimit(draft.customerId());
+                if (mode == Mode.BOOK) {
+                    sweeper.sweepExpiredControlledHolder(draft.customerId());
+                }
+                if (rxLimit.isHeld(draft.customerId())) {
+                    throw DomainException.rxLimit(draft.customerId());
+                }
             }
         }
 

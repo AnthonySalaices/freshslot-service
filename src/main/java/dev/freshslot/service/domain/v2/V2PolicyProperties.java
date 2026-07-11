@@ -21,7 +21,11 @@ public record V2PolicyProperties(
         Map<String, Integer> pools,
         List<HolidayOverrideSeed> holidayOverrides,
         List<AutoCareServiceSeed> autoCareMenu,
-        List<Integer> surgeStepsCents) {
+        List<Integer> surgeStepsCents,
+        Integer holdTtlSeconds,
+        Integer promotionTtlSeconds,
+        Integer idempotencyTtlSeconds,
+        Integer waitlistDepth) {
 
     public V2PolicyProperties {
         stores = stores == null ? List.of() : List.copyOf(stores);
@@ -29,6 +33,12 @@ public record V2PolicyProperties(
         holidayOverrides = holidayOverrides == null ? List.of() : List.copyOf(holidayOverrides);
         autoCareMenu = autoCareMenu == null ? List.of() : List.copyOf(autoCareMenu);
         surgeStepsCents = surgeStepsCents == null ? List.of() : List.copyOf(surgeStepsCents);
+        // PRD 12/13 normative defaults: an environment that configures nothing
+        // still ships the contract numbers (TECH-SPEC §13).
+        holdTtlSeconds = holdTtlSeconds == null ? 600 : holdTtlSeconds;
+        promotionTtlSeconds = promotionTtlSeconds == null ? 900 : promotionTtlSeconds;
+        idempotencyTtlSeconds = idempotencyTtlSeconds == null ? 86400 : idempotencyTtlSeconds;
+        waitlistDepth = waitlistDepth == null ? 10 : waitlistDepth;
     }
 
     /** One R-6f catalog row. Capabilities are the FULL set, v1 pair included. */

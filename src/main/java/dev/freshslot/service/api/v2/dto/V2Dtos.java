@@ -3,11 +3,14 @@ package dev.freshslot.service.api.v2.dto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.freshslot.service.application.v2.BookingCommand;
 import dev.freshslot.service.application.v2.V2AvailabilityService;
+import dev.freshslot.service.application.v2.WaitlistService;
 import dev.freshslot.service.domain.store.HolidayOverride;
 import dev.freshslot.service.domain.store.Store;
 import dev.freshslot.service.domain.store.StoreHours;
 import dev.freshslot.service.domain.store.WindowId;
+import dev.freshslot.service.persistence.v2.HoldEntity;
 import dev.freshslot.service.persistence.v2.V2ReservationEntity;
+import dev.freshslot.service.persistence.v2.WaitlistEntryEntity;
 import dev.freshslot.service.persistence.v2.WeatherStateEntity;
 
 import java.math.BigDecimal;
@@ -30,6 +33,15 @@ public final class V2Dtos {
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
     private V2Dtos() {
+    }
+
+    /** Coordinates echo without storage-scale zero padding (42.350500 → 42.3505). */
+    private static BigDecimal normalized(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        BigDecimal stripped = value.stripTrailingZeros();
+        return stripped.scale() < 0 ? stripped.setScale(0) : stripped;
     }
 
     public record HoursView(String open, String close) {
@@ -247,15 +259,6 @@ public final class V2Dtos {
                     r.createdAt().toString(),
                     r.updatedAt().toString());
         }
-
-        /** Coordinates echo without storage-scale zero padding (42.350500 → 42.3505). */
-        private static BigDecimal normalized(BigDecimal value) {
-            if (value == null) {
-                return null;
-            }
-            BigDecimal stripped = value.stripTrailingZeros();
-            return stripped.scale() < 0 ? stripped.setScale(0) : stripped;
-        }
     }
 
     /** The §2.4 capacity mirror for one window; never cutoff-filtered. */
@@ -305,6 +308,95 @@ public final class V2Dtos {
                             .map(pool -> new PoolView(pool.poolType().name(), pool.size(),
                                     pool.committed(), pool.committedByHour(), pool.availableByHour()))
                             .toList());
+        }
+    }
+
+    /**
+     * The §2.7 hold view. Status is whatever the row says AFTER the service's
+     * lazy-expiry pass, so an ACTIVE row past its expiresAt never reaches the
+     * wire. Type fields echo like the reservation view; the fee block lands
+     * with PRD 14.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record HoldView(
+            String holdId,
+            String kind,
+            String windowId,
+            String storeId,
+            String date,
+            String serviceType,
+            String status,
+            String customerId,
+            String customerTier,
+            BigDecimal payloadLbs,
+            BigDecimal dropoffLat,
+            BigDecimal dropoffLon,
+            String rxRef,
+            Boolean controlled,
+            Boolean idVerificationRequired,
+            Boolean signatureRequired,
+            String serviceCode,
+            String createdAt,
+            String expiresAt,
+            String reservationId) {
+
+        public static HoldView from(HoldEntity hold) {
+            return new HoldView(
+                    hold.holdId(),
+                    hold.kind().name(),
+                    hold.windowId(),
+                    hold.storeId(),
+                    hold.date().toString(),
+                    hold.serviceType().name(),
+                    hold.status().name(),
+                    hold.customerId(),
+                    hold.customerTier().name(),
+                    hold.payloadLbs() == null ? null : hold.payloadLbs().setScale(2),
+                    normalized(hold.dropoffLat()),
+                    normalized(hold.dropoffLon()),
+                    hold.rxRef(),
+                    hold.controlled(),
+                    hold.idVerificationRequired(),
+                    hold.signatureRequired(),
+                    hold.serviceCode(),
+                    hold.createdAt().toString(),
+                    hold.expiresAt().toString(),
+                    hold.reservationId());
+        }
+    }
+
+    /**
+     * The §2.8 waitlist entry view: {@code position} only while ACTIVE
+     * (derived, 1-based, R-13e); {@code holdId} once PROMOTED.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WaitlistEntryView(
+            String waitlistId,
+            String windowId,
+            String storeId,
+            String date,
+            String serviceType,
+            String serviceCode,
+            String customerId,
+            String status,
+            Integer position,
+            String holdId,
+            String joinedAt) {
+
+        public static WaitlistEntryView from(WaitlistService.EntryView view) {
+            WaitlistEntryEntity entry = view.entry();
+            return new WaitlistEntryView(
+                    entry.waitlistId(),
+                    entry.windowId(),
+                    entry.storeId(),
+                    entry.date().toString(),
+                    entry.serviceType().name(),
+                    entry.serviceCode(),
+                    entry.customerId(),
+                    entry.status().name(),
+                    view.position(),
+                    entry.holdId(),
+                    entry.joinedAt().toString());
         }
     }
 
