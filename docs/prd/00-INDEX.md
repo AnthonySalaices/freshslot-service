@@ -36,6 +36,7 @@ new gate lives in PRD 7 R-7a.
 | [14](14-slot-fees-tier-benefits.md) | Slot Fees & Tier Benefits | The fee schedule, PREMIUM waivers (surge never waived), quoted in availability, frozen at commitment. |
 | [15](15-capacity-snapshots.md) | Capacity Snapshots & Operational Audit | Immutable per-(store, date) state documents, on demand and every 25 mutations, newest 20 retained. |
 | [16](16-read-side-caching.md) | Read-Side Caching & Freshness | In-process L2: 30 s/300 s TTLs, exact invalidation map, read-your-writes, `X-Cache-Status` on every v2 availability read. |
+| [17](17-order-pick-time.md) | Order Pick Time & Dispatch Deadlines | ON_DEMAND `itemCount` at 1 min/item: personal deadline end − max(30, itemCount) inclusive, ceiling 90 → 422 ORDER_TOO_LARGE, listings stay basket-agnostic. |
 
 ## Revision history
 

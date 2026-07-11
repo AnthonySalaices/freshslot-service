@@ -31,7 +31,11 @@ the exact lines.
   order is accepted; any instant after → 422 `CUTOFF_PASSED`. A window
   already in progress therefore remains sellable until its final half hour —
   that is the "rolling" behavior; there is no lead-time-before-*start* rule
-  for this type (explicit override of PRD 2 R-2a).
+  for this type (explicit override of PRD 2 R-2a). *[Refined by PRD 17
+  R-17b: the "30 minutes before window end" sentence is the
+  `itemCount ≤ 30` (and default) case of `end − max(30, itemCount)`; this
+  clause remains the listing-quoted cutoff and the drop-from-listing
+  instant (PRD 17 R-17e).]*
 - **R-10d (courier pool).** COURIER pool `P = 6` (PRD 7 R-7f); per-window
   cap `C = 4`; each order commits 1 courier for the full 2-hour window
   **plus the following return-leg hour**, clipped to the grid (R-7c) — so a
@@ -138,3 +142,4 @@ cross-store courier pooling, tipping.
 | 0.2 | 2026-06-27 | Even-hour window grid replaces free-floating windows (determinism) | M. Okafor |
 | 0.3 | 2026-07-03 | Surge thresholds moved to integer cross-multiplication (R-10e) | M. Okafor |
 | 1.0 | 2026-07-10 | Approved | M. Okafor |
+| 1.1 | 2026-07-11 | R-10c's end − 30 refined (not changed) by PRD 17 R-17b: personal deadline is end − max(30, itemCount); default reduces to this rule exactly | M. Okafor |

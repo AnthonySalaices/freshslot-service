@@ -18,7 +18,8 @@ two reservations".
   equivalent fields) plus everything the type's booking would need
   (`customerId`, tier, and per-type fields — payload/dropoff for
   DRONE_DELIVERY, `rxRef`/flags for RX_DELIVERY, `serviceCode` for
-  AUTO_CARE). The request is validated under the **full** R-7a chain exactly
+  AUTO_CARE, and — per PRD 17 R-17a/R-17d — optional `itemCount` for
+  ON_DEMAND, validated at create and frozen on the hold). The request is validated under the **full** R-7a chain exactly
   like a booking; on success it consumes slot capacity and pool unit-hours
   (R-7c) immediately and answers 201 with `holdId` (`hold-<uuid>`), status
   `ACTIVE`, `expiresAt = createdAt + 600 s`, and the frozen fee quote
@@ -137,3 +138,4 @@ v1 endpoints (v1 surface is frozen), cross-customer hold transfer.
 | 0.2 | 2026-06-29 | Confirm-outlives-cutoff decided (R-12b); TTL fixed at 600 s | M. Okafor |
 | 0.3 | 2026-07-05 | Stored-outcome-wins replay semantics pinned (R-12e) | M. Okafor |
 | 1.0 | 2026-07-10 | Approved | M. Okafor |
+| 1.1 | 2026-07-11 | R-12a per-type field list extended by PRD 17 (ON_DEMAND itemCount); R-12b confirm-re-runs-no-gates unchanged and now explicitly covers the PRD 17 personal deadline (R-17d) | M. Okafor |
