@@ -79,14 +79,14 @@ weather, pharmacists) may leak in.
 **AC-11.1 (multi-hour occupancy).** With BAY `P = 3`, booking BRAKE_SERVICE
 at 10:00 raises `U` by 1 in both the 10:00 and 11:00 hours (PRD 7 AC-7.6);
 after three 10:00 brake jobs, both a 10:00 *and* an 11:00 OIL_CHANGE → 409
-`POOL_EXHAUSTED`, while 12:00 books.
+`POOL_EXHAUSTED`, while 12:00 books. *(CAR-001, CAR-008, CAR-009, CAR-010)*
 
 **AC-11.2 (end-of-grid existence).** FULL_DETAIL at 17:00 books (ends
-20:00); at 18:00 → 404 `SLOT_NOT_FOUND` and no listing ever offers it.
+20:00); at 18:00 → 404 `SLOT_NOT_FOUND` and no listing ever offers it. *(CAR-004, CAR-005)*
 
 **AC-11.3 (store-hours span check).** At a default store on Sunday
 (09:00–19:00), FULL_DETAIL at 16:00 books (ends 19:00); at 17:00 → 422
-`STORE_CLOSED` — grid-valid but past closing.
+`STORE_CLOSED` — grid-valid but past closing. *(CAR-006, CAR-007)*
 
 **AC-11.4 (atomicity under contention).** Concurrent multi-hour bookings
 racing for the last bay across overlapping spans never leave a partial
@@ -95,27 +95,27 @@ get clean 409 `POOL_EXHAUSTED` (extends AC-7.10).
 
 **AC-11.5 (filtered availability).** With `serviceCode=FULL_DETAIL`, listed
 start hours all satisfy R-11c across 3 hours and never exceed 17:00; without
-`serviceCode`, per-hour `remaining` matches the R-7d formula.
+`serviceCode`, per-hour `remaining` matches the R-7d formula. *(CAR-017, CAR-018)*
 
 **AC-11.6 (cutoff).** Booking at exactly `start − 1h` succeeds; one minute
-later → 422 `CUTOFF_PASSED`, regardless of duration.
+later → 422 `CUTOFF_PASSED`, regardless of duration. *(CAR-014, CAR-015)*
 
 **AC-11.7 (release exactly once).** Cancelling a 3-hour detail frees one bay
 in each of its three hours exactly once; repeat cancels free nothing
-(AC-7.5).
+(AC-7.5). *(CAR-011)*
 
 **AC-11.8 (reschedule is all-or-nothing).** Moving BRAKE_SERVICE to a start
 whose second hour is bay-locked → 409 `POOL_EXHAUSTED`, original untouched
 in **both** its hours; a successful move releases both old hours and commits
-both new ones atomically.
+both new ones atomically. *(CAR-013)*
 
 **AC-11.9 (no leaks, both directions).** Alien fields per R-11h → 400
 `VALIDATION_ERROR`; AUTO_CARE responses never carry payload/weather/RX
 fields; `serviceType=AUTO_CARE` on any v1 endpoint → 400 `VALIDATION_ERROR`,
-unchanged from today.
+unchanged from today. *(CAR-002, CAR-003, CAR-016, STO-024)*
 
 **AC-11.10 (only pool speaks).** No AUTO_CARE booking is ever rejected
-`SLOT_FULL`; space rejections are uniformly `POOL_EXHAUSTED` per R-11c.
+`SLOT_FULL`; space rejections are uniformly `POOL_EXHAUSTED` per R-11c. *(structurally unfalsifiable; the C = P rejection row is pinned at AC-7.4)*
 
 ## 5. Edge cases considered
 

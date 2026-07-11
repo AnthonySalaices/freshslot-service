@@ -77,36 +77,36 @@ accumulates, and they are immutable — the audit trail is the product.
 
 **AC-15.1 (on-demand accuracy).** A requested snapshot's per-window and
 per-pool numbers equal the live availability/`/pools` reads at the same
-pinned clock, including `activeHolds` and `limitingFactor`.
+pinned clock, including `activeHolds` and `limitingFactor`. *(SNP-001, SNP-002, SNP-009)*
 
 **AC-15.2 (threshold fires at exactly 25).** With a reset counter, the 24th
 counted mutation produces no snapshot; the 25th produces one with
-`trigger: MUTATION_THRESHOLD`; the counter then requires 25 more.
+`trigger: MUTATION_THRESHOLD`; the counter then requires 25 more. *(registry FS2-SNAPSHOT-002)*
 
 **AC-15.3 (manual reset).** An on-demand snapshot at counter 24 resets it:
-the next mutation is 1 of 25, not 25 of 25.
+the next mutation is 1 of 25, not 25 of 25. *(registry FS2-SNAPSHOT-002)*
 
 **AC-15.4 (seq and retention).** `seq` increases by 1 per snapshot per
 (store, date); after 21 snapshots the list holds seqs 2–21, oldest evicted;
-fetching the evicted id → 404 `SNAPSHOT_NOT_FOUND`.
+fetching the evicted id → 404 `SNAPSHOT_NOT_FOUND`. *(SNP-010; registry FS2-SNAPSHOT-002)*
 
 **AC-15.5 (immutability).** A snapshot fetched before and after subsequent
-bookings is byte-identical; only new snapshots see new state.
+bookings is byte-identical; only new snapshots see new state. *(SNP-008)*
 
 **AC-15.6 (reschedule counts twice, once each).** A v2 reschedule across
-two dates increments both dates' counters by exactly 1.
+two dates increments both dates' counters by exactly 1. *(registry FS2-SNAPSHOT-002)*
 
 **AC-15.7 (holds and queues visible).** A snapshot taken while a hold and
 two waitlist entries exist shows `activeHolds: 1` on the window, its
-`booked` including the hold, and waitlist depth 2.
+`booked` including the hold, and waitlist depth 2. *(SNP-003)*
 
 **AC-15.8 (RX privacy).** Snapshots covering RX_DELIVERY windows contain
 counts only — asserted by schema: no id-bearing fields exist on RX rows
-(R-9e).
+(R-9e). *(SNP-004)*
 
 **AC-15.9 (validation).** Bad `date`, unknown store, unknown snapshot id →
 400 `VALIDATION_ERROR` / 404 `STORE_NOT_FOUND` / 404 `SNAPSHOT_NOT_FOUND`
-respectively, standard envelope.
+respectively, standard envelope. *(SNP-005, SNP-006, SNP-007)*
 
 ## 5. Edge cases considered
 

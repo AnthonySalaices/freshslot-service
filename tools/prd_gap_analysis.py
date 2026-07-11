@@ -26,8 +26,10 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
-CASE_ID = re.compile(r"(?<!FS-)\b(?:AVAIL|CUT|CAP|RSC|HRZ|BLK)-\d{3}\b")
-REGISTRY_ID = re.compile(r"\bFS-[A-Z]+-\d{3}\b")
+CASE_ID = re.compile(
+    r"(?<!FS-)(?<!FS2-)\b(?:AVAIL|CUT|CAP|RSC|HRZ|BLK"
+    r"|STO|POOL|DRN|RXR|OND|CAR|HLD|IDM|WLT|FEE|SNP)-\d{3}\b")
+REGISTRY_ID = re.compile(r"\bFS2?-[A-Z]+-\d{3}\b")
 IT_CLASS = re.compile(r"\b[A-Z][A-Za-z]+IT\b")
 AC_REF = re.compile(r"\bAC-\d+\.\d+\b")
 AC_HEAD = re.compile(r"\*\*AC-(\d+\.\d+)\s*\(([^)]+)\)\.\*\*", re.S)

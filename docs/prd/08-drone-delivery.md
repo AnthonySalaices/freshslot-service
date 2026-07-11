@@ -90,49 +90,49 @@ forever (BRIEF constraint 2).
 ## 4. Acceptance criteria
 
 **AC-8.1 (payload boundary).** `payloadLbs = 5.00` books; `5.01` → 422
-`PAYLOAD_EXCEEDED`. Missing or malformed payload → 400 `VALIDATION_ERROR`.
+`PAYLOAD_EXCEEDED`. Missing or malformed payload → 400 `VALIDATION_ERROR`. *(DRN-001, DRN-002, DRN-003, DRN-004)*
 
 **AC-8.2 (range boundary, rounding included).** A dropoff whose haversine
 distance rounds to 10.00 books; one that rounds to 10.01 → 422
-`OUT_OF_RANGE`; a dropoff at the store's own coordinates (0.00 mi) books.
+`OUT_OF_RANGE`; a dropoff at the store's own coordinates (0.00 mi) books. *(DRN-005, DRN-006, DRN-007)*
 
 **AC-8.3 (monthly daylight envelope).** In January the drone day is
 08:00–17:00 (last start 16:00); in June the curfew binds and the last start
 is 18:00 (end 19:00); a booking at an out-of-envelope hour → 404
-`SLOT_NOT_FOUND` and the listing never shows it.
+`SLOT_NOT_FOUND` and the listing never shows it. *(DRN-008, DRN-009, DRN-010, DRN-011, DRN-012)*
 
 **AC-8.4 (weather grounds today only).** With `X-Test-Weather: HIGH_WINDS`,
 a same-day booking → 422 `WEATHER_GROUNDED` and the same-day listing is
 empty with `grounded: true`; a booking for tomorrow at the same store
-succeeds; with `RAIN` everything flies.
+succeeds; with `RAIN` everything flies. *(DRN-013, DRN-014, DRN-015, DRN-018, DRN-020)*
 
 **AC-8.5 (weather is per-request injectable).** The same request with
 `X-Test-Weather: CLEAR` and `X-Test-Weather: FOG` yields accept and
 `WEATHER_GROUNDED` respectively; without the header the default source
-(`CLEAR`) governs.
+(`CLEAR`) governs. *(DRN-016, DRN-017, DRN-019)*
 
 **AC-8.6 (30-minute cutoff, inclusive).** Booking at exactly `start − 30min`
 in the store's zone succeeds; one minute later → 422 `CUTOFF_PASSED`; the
-listing agrees (AC-1.2 extended).
+listing agrees (AC-1.2 extended). *(DRN-021, DRN-022)*
 
 **AC-8.7 (pool vs capacity).** With seeds (`C = 2`, `P = 3`): a 3rd booking
 into an untouched window → 409 `SLOT_FULL` (booked = C, while
 `U = 2 < P`). With two 10:00 flights booked (each recharging through
 11:00) plus one 11:00 flight, `U(11:00) = 3 = P`: a 2nd 11:00 booking → 409
 `POOL_EXHAUSTED` even though the window holds only 1 of its 2 cap (with
-PRD 7 AC-7.2/7.3 semantics).
+PRD 7 AC-7.2/7.3 semantics). *(POOL-007)*
 
 **AC-8.8 (type lock, both directions).** DRONE_DELIVERY → any other type,
 and any other type → DRONE_DELIVERY, both reschedule attempts → 422
-`CROSS_TYPE_RESCHEDULE`, originals preserved.
+`CROSS_TYPE_RESCHEDULE`, originals preserved. *(the type lock is pinned both ways at AC-7.8)*
 
 **AC-8.9 (v1 firewall).** `serviceType=DRONE` and `serviceType=DRONE_DELIVERY`
-on any v1 endpoint → 400 `VALIDATION_ERROR`, unchanged from today.
+on any v1 endpoint → 400 `VALIDATION_ERROR`, unchanged from today. *(STO-021)*
 
 **AC-8.10 (chain position).** A same-day grounded window that is *also* past
 cutoff answers `CUTOFF_PASSED` (cutoff precedes weather in R-7a); a grounded
 window with an over-limit payload answers `WEATHER_GROUNDED` (weather
-precedes payload/range).
+precedes payload/range). *(DRN-023, DRN-024)*
 
 ## 5. Edge cases considered
 

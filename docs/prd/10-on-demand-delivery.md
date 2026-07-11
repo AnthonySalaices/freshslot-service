@@ -77,41 +77,41 @@ the exact lines.
 **AC-10.1 (window grid).** A Mon–Sat listing at a default-hours ON_DEMAND
 store offers exactly the six R-10a windows (fewer only by cutoff, hours, or
 fullness); a default Sunday offers exactly four; ids carry the even start
-hour.
+hour. *(OND-004, OND-005)*
 
 **AC-10.2 (today only).** Booking any tomorrow window → 422
 `HORIZON_EXCEEDED` for both tiers; availability for tomorrow returns 200
-with zero windows.
+with zero windows. *(OND-002, OND-003, OND-006)*
 
 **AC-10.3 (order-until boundary).** At exactly 13:30 store-local the
 12:00–14:00 window books; at 13:31 → 422 `CUTOFF_PASSED`; the listing drops
-the window at the same instant (AC-1.2 discipline).
+the window at the same instant (AC-1.2 discipline). *(OND-001, OND-007, OND-008, OND-009)*
 
 **AC-10.4 (surge thresholds, exact).** With `P = 6`: at `U = 2` the quote
 shows surge $0.00; at `U = 3` (2·3 ≥ 6) surge $2.00; at `U = 5` (4·5 ≥ 18)
 surge $5.00; at `U = 6` the window is gone and booking → 409
 `POOL_EXHAUSTED`. With a config-overridden `P = 4`: `U = 2` → $2.00 and
-`U = 3` → $5.00 (both boundaries land exactly).
+`U = 3` → $5.00 (both boundaries land exactly). *(OND-010, OND-011, OND-013, OND-014)*
 
 **AC-10.5 (fee math).** STANDARD total at surge tier 1 is $9.99
 (7.99 + 2.00); PREMIUM total at the same instant is $2.00 — base waived,
-surge intact.
+surge intact. *(OND-012)*
 
 **AC-10.6 (frozen at booking).** A reservation booked at surge $0.00 keeps
 `totalFee` unchanged when later bookings push the window to tier 2; a fresh
-availability read shows the new surge alongside the unchanged reservation.
+availability read shows the new surge alongside the unchanged reservation. *(OND-015)*
 
 **AC-10.7 (pool vs capacity).** A 5th order into an untouched window → 409
 `SLOT_FULL` (booked = C = 4, `U = 4 < 6`); with 4 orders in 10:00–12:00
 (return legs through 12:59) plus 2 in 12:00–14:00, `U(12:00–14:00) = 6 = P`
 and a 3rd 12:00–14:00 order → 409 `POOL_EXHAUSTED` at only 2 of 4 cap (with
-PRD 7 AC-7.3/7.2).
+PRD 7 AC-7.3/7.2). *(POOL-009)*
 
 **AC-10.8 (no alien fields).** `payloadLbs` or `rxRef` on an ON_DEMAND
-booking → 400 `VALIDATION_ERROR`.
+booking → 400 `VALIDATION_ERROR`. *(OND-016, OND-017)*
 
 **AC-10.9 (v1 firewall).** `serviceType=ON_DEMAND` on any v1 endpoint → 400
-`VALIDATION_ERROR`, unchanged from today.
+`VALIDATION_ERROR`, unchanged from today. *(STO-023)*
 
 ## 5. Edge cases considered
 

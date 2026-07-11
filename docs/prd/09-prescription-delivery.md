@@ -71,40 +71,40 @@ leak.
 
 **AC-9.1 (pharmacist gate).** With seeds, a window accepts exactly 2 orders;
 the 3rd → 409 `POOL_EXHAUSTED` with `limitingFactor = POOL`; a cancellation
-reopens exactly one.
+reopens exactly one. *(RXR-006)*
 
 **AC-9.2 (4-hour cutoff, inclusive).** Booking at exactly `start − 4h` in
 the store's zone succeeds; one minute later → 422 `CUTOFF_PASSED`; listings
-agree.
+agree. *(RXR-018, RXR-019)*
 
 **AC-9.3 (controlled horizon).** `controlled: true` books 2 days ahead for
 either tier and → 422 `HORIZON_EXCEEDED` at 3 days ahead — including for
-PREMIUM, whose 7-day horizon still governs its *non-controlled* RX orders.
+PREMIUM, whose 7-day horizon still governs its *non-controlled* RX orders. *(RXR-007, RXR-008, RXR-009, RXR-010, RXR-011, RXR-012)*
 
 **AC-9.4 (one active controlled order).** A second `controlled: true`
 booking for the same `customerId` — any store, any date — → 409 `RX_LIMIT`;
 after cancelling the first, the second attempt succeeds; non-controlled
-orders never trip the limit.
+orders never trip the limit. *(RXR-013, RXR-014, RXR-015)*
 
 **AC-9.5 (controlled never reschedules).** Any reschedule of a controlled
 reservation, even to the same day one hour later, → 422
-`RX_RESCHEDULE_FORBIDDEN`, reservation and capacity untouched.
+`RX_RESCHEDULE_FORBIDDEN`, reservation and capacity untouched. *(RXR-016)*
 
 **AC-9.6 (non-controlled reschedules normally).** A non-controlled RX
 reservation moves under the standard chain (same type only), preserving the
-original on any failure.
+original on any failure. *(RXR-017)*
 
 **AC-9.7 (flags).** A reservation echoes `signatureRequired: true` always
 and `idVerificationRequired` as requested (true when omitted); attempting
-`signatureRequired: false` → 400 `VALIDATION_ERROR`.
+`signatureRequired: false` → 400 `VALIDATION_ERROR`. *(RXR-001, RXR-002, RXR-003)*
 
 **AC-9.8 (privacy).** RX reservation and availability responses contain
 `rxRef` and the R-9c flags but no field from the R-9e never-list; snapshots
 covering RX windows contain counts only. Missing `rxRef` or `customerId` →
-400 `VALIDATION_ERROR`.
+400 `VALIDATION_ERROR`. *(RXR-004, RXR-005)*
 
 **AC-9.9 (v1 firewall).** `serviceType=RX_DELIVERY` on any v1 endpoint →
-400 `VALIDATION_ERROR`, unchanged from today.
+400 `VALIDATION_ERROR`, unchanged from today. *(STO-022)*
 
 ## 5. Edge cases considered
 

@@ -72,39 +72,39 @@ freed unit onto the open market while someone is queued for it.
 
 **AC-13.1 (join requires fullness).** Joining a window with
 `remaining > 0` → 409 `WINDOW_NOT_FULL`; after the window fills, the join
-succeeds with `position: 1`.
+succeeds with `position: 1`. *(WLT-001, WLT-002)*
 
 **AC-13.2 (FIFO order).** Three joiners then one cancellation: joiner 1 gets
 the promotion hold; joiners 2 and 3 keep positions 1 and 2 (renumbered);
-nothing is publicly bookable meanwhile (`remaining` stays 0).
+nothing is publicly bookable meanwhile (`remaining` stays 0). *(WLT-004; registry FS2-WAITLIST-002)*
 
 **AC-13.3 (promotion TTL and cascade).** The promotion hold expires 900 s
 after creation (inclusive boundary per AC-12.1); on expiry the next entry is
 promoted with a fresh 900 s hold; when the last entry expires unclaimed, the
-window lists publicly again.
+window lists publicly again. *(WLT-008, WLT-009)*
 
 **AC-13.4 (promotion converts).** Confirming a promotion hold yields a
 normal reservation under PRD 12 rules, fee frozen at promotion time; the
-entry reads `PROMOTED` → reservation linkage via the hold.
+entry reads `PROMOTED` → reservation linkage via the hold. *(WLT-007)*
 
 **AC-13.5 (duplicates and depth).** A second join by the same `customerId`
 on the same window → 409 `ALREADY_WAITLISTED`; an 11th distinct customer →
-409 `WAITLIST_FULL`.
+409 `WAITLIST_FULL`. *(WLT-003, WLT-005)*
 
 **AC-13.6 (cutoff kills the queue).** Joins at or after the window's cutoff
 → 422 `CUTOFF_PASSED`; at the cutoff instant existing ACTIVE entries read
-`EXPIRED` thereafter, and a post-cutoff cancellation promotes no one.
+`EXPIRED` thereafter, and a post-cutoff cancellation promotes no one. *(WLT-010, WLT-011)*
 
 **AC-13.7 (leave).** DELETE → 204, repeatable; a departed head never
-receives a promotion; the queue compacts in order.
+receives a promotion; the queue compacts in order. *(WLT-012, WLT-013)*
 
 **AC-13.8 (multi-hour promotion).** For an AUTO_CARE BRAKE_SERVICE entry,
 freeing one of two needed hours promotes nobody; freeing the second fires
-the promotion with both hours committed atomically.
+the promotion with both hours committed atomically. *(WLT-014)*
 
 **AC-13.9 (v1 types excluded).** `serviceType=DELIVERY` (or PICKUP) on a
 waitlist join → 400 `VALIDATION_ERROR`; v1 cancel-refill behavior is
-bit-identical to today.
+bit-identical to today. *(WLT-006)*
 
 ## 5. Edge cases considered
 

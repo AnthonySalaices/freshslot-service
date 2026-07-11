@@ -101,48 +101,48 @@ every 1.0 and 2.0 booking rule.
 **AC-7.1 (formula arithmetic).** With seeds, an untouched RX_DELIVERY window
 lists `remaining = 2` (min(C=3, P=2)); an untouched ON_DEMAND window lists
 `remaining = 4` (min(C=4, P=6)); each accepted booking or hold decrements it
-by exactly 1.
+by exactly 1. *(POOL-001, POOL-002, POOL-003, POOL-004)*
 
 **AC-7.2 (pool exhaustion).** With PHARMACIST `P = 2`, the 3rd concurrent
 RX booking in one hour → 409 `POOL_EXHAUSTED`, and the listing shows the
-window omitted with snapshot `limitingFactor = POOL`.
+window omitted with snapshot `limitingFactor = POOL`. *(POOL-005)*
 
 **AC-7.3 (slot fullness distinct).** With COURIER `P = 6`, a 5th booking
 into one ON_DEMAND window (booked = C = 4, but U = 4 < 6) → 409 `SLOT_FULL`;
-`limitingFactor = CAPACITY`.
+`limitingFactor = CAPACITY`. *(POOL-006)*
 
 **AC-7.4 (pool outranks capacity).** When a window is simultaneously at cap
 and its pool is exhausted, the rejection is `POOL_EXHAUSTED` per R-7e's
-ordering.
+ordering. *(POOL-012)*
 
 **AC-7.5 (release exactly once).** Cancelling a v2 reservation (or letting a
 hold expire) restores every committed unit-hour exactly once; repeats free
 nothing further; `remaining` and `/pools` read-backs return to their prior
-values.
+values. *(POOL-011, POOL-013)*
 
 **AC-7.6 (cross-hour commitment).** An AUTO_CARE booking of a 2-hour service
 raises `U` by 1 in **both** covered hours; a drone booking raises `U` in its
 flight hour **and** the following recharge hour, so it dents the next
 window's `remaining`; an 18:00-starting commitment whose turnaround falls at
-20:00 commits nothing off-grid.
+20:00 commits nothing off-grid. *(POOL-008, POOL-010)*
 
 **AC-7.7 (chain order observable).** A booking that would fail multiple
 gates answers the earliest: closed store + exhausted pool → `STORE_CLOSED`;
 blackout + exhausted pool → `BLACKOUT_DATE`; past-cutoff + full →
-`CUTOFF_PASSED`.
+`CUTOFF_PASSED`. *(the chain's total order is pinned by AC-8.10's precedence rows)*
 
 **AC-7.8 (type lock).** A DRONE_DELIVERY reservation rescheduled toward an
 RX_DELIVERY window (or any other type, either direction) → 422
-`CROSS_TYPE_RESCHEDULE`, original preserved per R-4b.
+`CROSS_TYPE_RESCHEDULE`, original preserved per R-4b. *(CAR-012)*
 
 **AC-7.9 (drivers never gate).** DRIVER pools appear in `/pools` and
 snapshots but no DELIVERY/PICKUP booking is ever rejected `POOL_EXHAUSTED`;
-the v1 suite remains green.
+the v1 suite remains green. *(registry FS2-SNAPSHOT-001; the frozen v1 tier stays pool-blind)*
 
 **AC-7.10 (concurrency invariant).** Under arbitrary concurrent v2 booking
 pressure, no hour's pool commitment exceeds `P` and no window's `booked`
 exceeds `C`; every loser gets its clean 409 (property-based, extending
-PRD 3 AC-3.4).
+PRD 3 AC-3.4). *(registry FS2-POOL-002)*
 
 ## 5. Edge cases considered
 

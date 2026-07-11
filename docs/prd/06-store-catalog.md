@@ -89,39 +89,39 @@ disturb one byte of the frozen v1 surface.
 
 **AC-6.1 (catalog read-back).** `GET /v2/stores/{id}` returns every R-6a
 field, with `timezone` matching the PRD 2 mapping for the store's ZIP
-(store-0850 → America/Phoenix). Unknown id → 404 `STORE_NOT_FOUND`.
+(store-0850 → America/Phoenix). Unknown id → 404 `STORE_NOT_FOUND`. *(STO-006, STO-007)*
 
 **AC-6.2 (resolution).** `resolve?zip=60606&serviceType=AUTO_CARE` →
 store-0460. A ZIP served by no store for the requested type → 404
-`OUT_OF_AREA`. If two stores ever qualify, the lowest numeric id wins.
+`OUT_OF_AREA`. If two stores ever qualify, the lowest numeric id wins. *(STO-001, STO-002, STO-003, STO-004, STO-005, STO-012)*
 
 **AC-6.3 (capability gate).** Store-scoped availability or booking for a
 type the store lacks (DRONE_DELIVERY at store-0101) → 422
-`SERVICE_NOT_OFFERED`.
+`SERVICE_NOT_OFFERED`. *(STO-008)*
 
 **AC-6.4 (hours shape the day).** At a default-hours store, a Sunday listing
 offers first start 09:00 and last start 18:00; Mon–Sat offers the full
-08:00–20:00 grid. Booking an omitted window → 422 `STORE_CLOSED`.
+08:00–20:00 grid. Booking an omitted window → 422 `STORE_CLOSED`. *(STO-009, STO-010, STO-011)*
 
 **AC-6.5 (holiday reduced hours).** On 2026-12-24 every store's last window
-start is 15:00; a 16:00 booking → 422 `STORE_CLOSED`; 2026-12-23 is normal.
+start is 15:00; a 16:00 booking → 422 `STORE_CLOSED`; 2026-12-23 is normal. *(STO-013, STO-014, STO-015)*
 
 **AC-6.6 (full-day closure).** store-0850 on 2026-09-07: listing is 200,
 `storeClosed: true`, `blackout: false`, zero windows; any booking → 422
-`STORE_CLOSED`; other stores are unaffected that day.
+`STORE_CLOSED`; other stores are unaffected that day. *(STO-016, STO-017, STO-018)*
 
 **AC-6.7 (closure vs blackout are distinct).** On a global blackout date
 (PRD 5 R-5e) every store's v2 listing carries `blackout: true` (and
 `storeClosed` only if that store also declared closure); v2 bookings answer
-per the R-6e ordering.
+per the R-6e ordering. *(STO-019)*
 
 **AC-6.8 (v1 untouched).** `serviceType=DRONE_DELIVERY` (or any new name, or
 `DRONE`) on v1 availability → 400 `VALIDATION_ERROR` exactly as today; v1
-responses gain no store fields (pinned schemas hold).
+responses gain no store fields (pinned schemas hold). *(STO-020)*
 
 **AC-6.9 (store zone governs).** For a store and a served ZIP that would map
 to different zones, v2 window times, cutoffs, and horizon counts follow the
-store's zone.
+store's zone. *(walked at the Phoenix store by AC-9.2's cutoff boundary rows)*
 
 ## 5. Edge cases considered
 

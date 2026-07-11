@@ -76,39 +76,39 @@ two reservations".
 ## 4. Acceptance criteria
 
 **AC-12.1 (TTL boundary, inclusive).** Confirm at exactly `expiresAt`
-(pinned clock) → 201; one second later → 410 `HOLD_EXPIRED`.
+(pinned clock) → 201; one second later → 410 `HOLD_EXPIRED`. *(HLD-002, HLD-003)*
 
 **AC-12.2 (hold consumes real capacity).** Creating a hold decrements the
 window's `remaining` by 1 and raises pool `U` per R-7c; a competing booking
-for the last unit → the normal 409; confirm produces no further decrement.
+for the last unit → the normal 409; confirm produces no further decrement. *(HLD-001, HLD-005, HLD-017; registry FS2-HOLD-002)*
 
 **AC-12.3 (expiry releases exactly once).** After `expiresAt`, `remaining`
 and `/pools` read as if the hold never was; deleting the expired hold, or
-re-reading, frees nothing further.
+re-reading, frees nothing further. *(HLD-004, HLD-006, HLD-007, HLD-018)*
 
 **AC-12.4 (confirm outlives the cutoff).** A hold created 5 minutes before
 a window's cutoff confirms successfully 5 minutes after it; a *fresh*
-booking at that instant → 422 `CUTOFF_PASSED`.
+booking at that instant → 422 `CUTOFF_PASSED`. *(HLD-016)*
 
 **AC-12.5 (hold creation obeys the chain).** Hold attempts on a blackout
 date, a closed store, an exhausted pool, or past cutoff fail with exactly
-the codes a booking would get, in R-7a order.
+the codes a booking would get, in R-7a order. *(HLD-013, HLD-014, HLD-015)*
 
 **AC-12.6 (replay).** Two identical `POST /v2/reservations` with one key →
 identical responses, one reservation, capacity consumed once; same for hold
-creation and confirm.
+creation and confirm. *(IDM-001, IDM-005, IDM-007, IDM-008, IDM-009, IDM-010)*
 
 **AC-12.7 (conflict).** Same key, different body → 409
-`IDEMPOTENCY_CONFLICT`, no side effects.
+`IDEMPOTENCY_CONFLICT`, no side effects. *(IDM-002)*
 
 **AC-12.8 (stored outcome wins).** A keyed booking rejected 409 `SLOT_FULL`
 replays 409 `SLOT_FULL` after a cancellation frees the window; a fresh key
-succeeds.
+succeeds. *(IDM-006, IDM-011)*
 
 **AC-12.9 (lifecycle guards).** Confirm/delete of an unknown hold → 404
 `HOLD_NOT_FOUND`; malformed key header → 400 `VALIDATION_ERROR`; confirm of
 an already-confirmed hold replays idempotently only via its Idempotency-Key
-(without one, a second confirm → 409 `HOLD_ALREADY_CONFIRMED`).
+(without one, a second confirm → 409 `HOLD_ALREADY_CONFIRMED`). *(HLD-008, HLD-009, HLD-010, HLD-011, HLD-012, IDM-003, IDM-004)*
 
 ## 5. Edge cases considered
 

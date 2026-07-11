@@ -80,39 +80,39 @@ lie is worse than no cache; this one is not allowed to.
 
 **AC-16.1 (MISS then HIT).** Two identical availability reads back-to-back
 (no test headers): first `X-Cache-Status: MISS`, second `HIT`, identical
-bodies.
+bodies. *(registry FS2-CACHE-001)*
 
 **AC-16.2 (TTL expiry).** A read more than 30 s after the populating read
-is `MISS`; catalog/resolve reads flip to `MISS` after 300 s.
+is `MISS`; catalog/resolve reads flip to `MISS` after 300 s. *(registry FS2-CACHE-001)*
 
 **AC-16.3 (mutation eviction, per class).** After each R-16d event —
 booking, cancel, reschedule (both tuples), hold create, hold expiry
 observation, waitlist promotion, and a **v1** booking on the store's
 DELIVERY slots — the next matching v2 availability read is `MISS` and
-reflects the change.
+reflects the change. *(registry FS2-CACHE-001)*
 
 **AC-16.4 (read-your-writes).** A cancel followed immediately by a read
-shows the freed unit, always — no interleaving of prior HITs may hide it.
+shows the freed unit, always — no interleaving of prior HITs may hide it. *(registry FS2-CACHE-001)*
 
 **AC-16.5 (tier keying).** A STANDARD read does not warm the PREMIUM key:
 PREMIUM's next read is `MISS` with PREMIUM fees; neither tier ever sees the
-other's `fees` block.
+other's `fees` block. *(registry FS2-CACHE-001)*
 
 **AC-16.6 (bypass).** Any request with `X-Test-Clock` or `X-Test-Weather`
 answers `BYPASS`; it neither serves a prior entry nor creates one (a
-follow-up plain read is `MISS` if none existed before).
+follow-up plain read is `MISS` if none existed before). *(registry FS2-CACHE-001)*
 
 **AC-16.7 (weather eviction).** An admin weather-source change for a store
 makes the next DRONE_DELIVERY read `MISS`; other types' entries at that
-store survive.
+store survive. *(registry FS2-CACHE-001)*
 
 **AC-16.8 (no time-rule staleness).** With entries warm, a window whose
 cutoff passes between two HIT reads is present in the first and absent in
-the second — the HIT recomputed the filter (R-16c).
+the second — the HIT recomputed the filter (R-16c). *(registry FS2-CACHE-001)*
 
 **AC-16.9 (v1 never cached).** v1 responses carry no `X-Cache-Status`
 header and no v1 behavior shifts with cache state; the 80-green suite is
-unaffected.
+unaffected. *(registry FS2-CACHE-001)*
 
 ## 5. Edge cases considered
 

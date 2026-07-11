@@ -68,34 +68,34 @@ booking gate: this PRD prices, it does not reject.
 **AC-14.1 (schedule).** For each service type, availability quotes exactly
 the R-14a base for STANDARD and exactly the PREMIUM column for PREMIUM —
 including the $5.00 half-up drone figure and AUTO_CARE menu prices per
-`serviceCode`.
+`serviceCode`. *(FEE-001, FEE-002, FEE-003, FEE-004, FEE-005, FEE-006, FEE-007, FEE-008, FEE-009, FEE-010, FEE-015, FEE-016, FEE-017, FEE-018)*
 
 **AC-14.2 (surge composition).** An ON_DEMAND window at surge tier 1
 quotes `totalFee` $9.99 STANDARD / $2.00 PREMIUM; at tier 2, $12.99 / $5.00
-(with PRD 10 AC-10.4/10.5).
+(with PRD 10 AC-10.4/10.5). *(FEE-011, FEE-012, FEE-013, FEE-014)*
 
 **AC-14.3 (freeze).** A reservation's `fees` block equals the quote at its
 commitment instant and is unchanged on later reads after surge moves; a
 fresh availability read shows the new quote next to the old frozen fee
-(PRD 10 AC-10.6).
+(PRD 10 AC-10.6). *(FEE-021)*
 
 **AC-14.4 (hold-path freeze).** A hold created at surge $0.00 and confirmed
 after the window reaches tier 2 yields a reservation with surge $0.00
-(R-12b + R-14d).
+(R-12b + R-14d). *(FEE-022)*
 
 **AC-14.5 (reschedule re-quote).** A successful ON_DEMAND move onto a
 tier-1 window replaces the frozen block with the tier-1 quote; a failed
-move (any R-7a gate) leaves the original block untouched.
+move (any R-7a gate) leaves the original block untouched. *(FEE-023, FEE-024)*
 
 **AC-14.6 (tier discipline).** `tier=PREMIUM` never changes *which* windows
 appear or any cutoff verdict — only the `fees` block differs from the
-STANDARD read (R-5c preserved).
+STANDARD read (R-5c preserved). *(FEE-020)*
 
 **AC-14.7 (v1 untouched).** v1 availability, reservation, and capacity
-responses contain no fee fields; pinned schemas stay green.
+responses contain no fee fields; pinned schemas stay green. *(FEE-025)*
 
 **AC-14.8 (validation).** `tier=GOLD` on v2 availability → 400
-`VALIDATION_ERROR`.
+`VALIDATION_ERROR`. *(FEE-019)*
 
 ## 5. Edge cases considered
 
